@@ -286,9 +286,9 @@ def test_scenario_group1(
             "Mixed case: overlapping with both same and different entity types",
             ["O", "PERSON", "PERSON", "PERSON", "PERSON", "O"],
             ["O", "PERSON", "O", "LOCATION", "PERSON", "O"],
-            ["The", "John", "C", "B", "Johnson", "visited"],
-            [0, 4, 9, 11, 13, 21],
-            1,  # true positives (the parts that match)
+            ["The", "Alexander", "C", "B", "Montgomery", "visited"],
+            [0, 4, 14, 16, 18, 29],
+            1,  # true positives (PERSON parts cover 19 of 24 chars, IoU 0.79)
             1,  # false positives (the wrong type)
             0,  # false negatives (since cumulative IoU is good)
             {
@@ -995,8 +995,8 @@ def test_calculate_iou_token_based():
             "Multiple overlap mixed: Both same and different entity types",
             ["O", "PERSON", "PERSON", "PERSON", "PERSON", "O"],
             ["O", "PERSON", "O", "LOCATION", "PERSON", "O"],
-            ["The", "John", "C", "B", "Johnson", "visited"],
-            [0, 4, 9, 11, 13, 21],
+            ["The", "Alexander", "C", "B", "Montgomery", "visited"],
+            [0, 4, 14, 16, 18, 29],
             [
                 ErrorType.FP,
             ],  # Only FP for LOCATION since cumulative PERSON IoU is good enough
