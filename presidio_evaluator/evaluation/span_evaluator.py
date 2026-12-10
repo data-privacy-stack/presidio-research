@@ -996,6 +996,12 @@ class SpanEvaluator(BaseEvaluator):
         """
         Calculate the combined IoU of multiple prediction spans against an annotation span.
 
+        Character ranges are half-open ``[start, end)``, as in ``Span.iou``.
+        The gap between two predictions on adjacent tokens (only whitespace)
+        counts as covered, so adjacent fragments score the same as a single
+        prediction over the same tokens. Gaps left by unpredicted tokens stay
+        uncovered.
+
         :param annotation_span: (Span) The annotation span to match against.
         :param prediction_spans: (list[Span]) Prediction spans whose coverage
             is pooled before computing the IoU.
@@ -1010,25 +1016,23 @@ class SpanEvaluator(BaseEvaluator):
             ann_chars = set(
                 range(
                     annotation_span.normalized_start_index or 0,
-                    (annotation_span.normalized_end_index or 0) + 1,
+                    annotation_span.normalized_end_index or 0,
                 ),
             )
             pred_chars: set[int] = set()
-            for i, pred_span in enumerate(prediction_spans):
-                if i == 0:
-                    pred_chars.update(
-                        range(
-                            pred_span.normalized_start_index or 0,
-                            (pred_span.normalized_end_index or 0) + 1,
-                        ),
-                    )
-                else:
-                    pred_chars.update(
-                        range(
-                            (pred_span.normalized_start_index or 0) - 1,
-                            pred_span.normalized_end_index or 0,
-                        ),
-                    )
+            previous: Span | None = None
+            for pred_span in sorted(
+                prediction_spans, key=lambda span: span.normalized_start_index or 0
+            ):
+                start = pred_span.normalized_start_index or 0
+                if (
+                    previous is not None
+                    and previous.token_end is not None
+                    and previous.token_end == pred_span.token_start
+                ):
+                    start = min(start, previous.normalized_end_index or 0)
+                pred_chars.update(range(start, pred_span.normalized_end_index or 0))
+                previous = pred_span
             intersection = len(ann_chars.intersection(pred_chars))
             union = len(ann_chars.union(pred_chars))
             return intersection / union if union > 0 else 0.0
