@@ -168,10 +168,13 @@ The unit is one column. Each level of `calculate_hierarchical_scores` answers a 
 A missed column is every value in that column left in the clear. A false alarm costs utility, since one non-PII
 column gets anonymized.
 
-Results are reported as they are today: per-type precision, recall, F2 and counts, plus the `pii_*` aggregate.
-The single micro-averaged number per level in the examples below is computed from the per-type counts, only to
-keep the examples short. A dataset has hundreds of columns, not hundreds of thousands of tokens, so the report
-shows `num_annotated` next to every per-type score. Two misses on a 4-column type are a 50% recall drop.
+Results are reported per column type: precision, recall, F2 and counts, plus the `pii_*` aggregate. The single
+micro-averaged number per level in the examples below is computed from the per-type counts, only to keep the
+examples short. A dataset has around a hundred columns, not hundreds of thousands of tokens, so the report shows
+`num_annotated` next to every per-type score. Two misses on a 4-column type are a 50% recall drop.
+
+Named tables and their header-neutral copies (section 3) are scored separately and never added together, so no
+column is counted twice.
 
 A result is only comparable with another if the builder configuration is recorded with it. These are logged
 through `ExperimentTracker.log_parameters`: `selection_strategy`, `n`, `mixed_strategy_threshold`, the analyzer's
@@ -278,15 +281,20 @@ people_01,order_id,NON_PII
 people_01,quantity,NON_PII
 ```
 
-**Tables.** About ten tables, each built from a different seeded subset of 8–15 columns and 50 rows. That gives a
-few hundred labelled columns, which is enough for stable numbers on common types and small enough to review by
-hand.
+**Tables.** About ten tables, each with a seeded subset of 8–15 columns and 50 rows. Column types repeat across
+tables, so each table takes its values from a different source or locale: fake-person rows filtered to one
+country, or Faker with its own locale (`en_US`, `en_GB`, `en_IN`, …). Otherwise ten copies of the same kind of
+values would make the per-type numbers look more stable than they are. The schema CSV records each table's source
+and locale. That gives roughly 100–150 labelled columns, small enough to review by hand.
 
-**Header-neutral copies.** Each table also ships with its columns renamed to `col_1 … col_n`. Today's builders
-ignore headers, so the two copies score the same. A future builder that reads headers would score differently,
-and this check would catch that.
+The generated tables are committed under `data/structured_v1/`, because Faker output changes between versions.
+
+**Header-neutral copies.** Each table also ships with its columns renamed to `col_1 … col_n`, and these are scored
+as a separate run. Today's builders ignore headers, so both runs give the same numbers. A future builder that
+reads headers would score differently, and this check would catch that.
 
 **JSON.** Nested records are built from the same rows, labelled by dot path, including a list-valued key (`phones`).
+List-valued keys are in the ground truth and count as misses, since their values stay in the clear.
 
 **Not in v1.** Free-text columns are left out. For example, a `notes` value "Call Marie after 5pm" gets one column
 label (`PERSON`), which is a poor fit, and the existing span evaluator is the right tool for free text.
@@ -327,7 +335,8 @@ No real PII is used at any point.
    - a predicted column missing from the ground truth (raises)
    - two tables with the same column names
 2. **Dataset builder.** Add a seeded generator in `presidio_evaluator/data_generator/` that writes the tables,
-   the header-neutral copies, the JSON records and the schema CSV from `load_fake_person_df()`.
+   the header-neutral copies, the JSON records and the schema CSV from `load_fake_person_df()` and Faker, and
+   commit its output under `data/structured_v1/`.
 3. **Integration test.** One small table through `PandasAnalysisBuilder`, marked `integration`, skipped when
    `presidio-structured` is not installed.
 4. **Docs and notebook.** A `7_Evaluate_Presidio_Structured.ipynb` notebook following notebook 4, a
@@ -361,9 +370,4 @@ would make evaluating any other structured detector harder.
 
 ## Open Questions
 
-1. Subclassing `TokenEvaluator` keeps the new code small. Would the maintainers prefer a standalone class that
-   reuses only `TokenEvaluator`'s aggregation?
-2. Should the v1 tables be committed under `data/`, or generated from the seed at test time?
-3. Should the notebook compare all three selection strategies, or show `most_common` only?
-4. Should list-valued JSON keys be in the v1 ground truth? They will show up as misses until
-   `JsonAnalysisBuilder` handles lists.
+1. Should the notebook compare all three selection strategies, or show `most_common` only?
