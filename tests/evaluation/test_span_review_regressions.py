@@ -362,3 +362,32 @@ def test_combined_char_iou_only_bridges_adjacent_fragments(fragment_ids, single_
         assert combined == pytest.approx(
             evaluator.calculate_iou(gold, single, char_based=True)
         )
+
+
+@pytest.mark.parametrize(
+    ("tokens", "fragment_ids", "expected"),
+    [
+        (["at", "Bank", "of", "America"], [None, 0, 1, 2], (1, 0, 0)),
+        (["at", "Bank", "of", "the", "America"], [None, 0, 1, 2, 3], (1, 0, 0)),
+        (["at", "Bank", "of", "America"], [None, 0, None, 1], (0, 1, 2)),
+    ],
+    ids=["skip-word-fragment", "two-skip-word-fragments", "skip-word-unpredicted"],
+)
+def test_skip_word_only_fragment_keeps_neighbours_adjacent(
+    tokens, fragment_ids, expected
+):
+    """A predicted skip-word fragment bridges its neighbours; an O skip word doesn't."""
+    gold = ["O"] + ["ORGANIZATION"] * (len(tokens) - 1)
+    df = make_df(
+        tokens, gold, ["O" if f is None else "ORGANIZATION" for f in fragment_ids]
+    )
+    df[PREDICTION_SPAN_ID] = fragment_ids
+    metrics = (
+        SpanEvaluator(char_based=True)
+        .calculate_score_on_df(df, level="entity")
+        .per_type["ORGANIZATION"]
+    )
+    tp, fn, fp = expected
+    assert (metrics.true_positives, metrics.false_negatives) == (tp, fn)
+    assert metrics.false_positives == fp
+    assert metrics.num_predicted == 2

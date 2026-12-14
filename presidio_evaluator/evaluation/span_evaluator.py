@@ -445,7 +445,13 @@ class SpanEvaluator(BaseEvaluator):
         return evaluation_result
 
     def _create_spans(self, df: pd.DataFrame, column: str) -> list[Span]:
-        """A span is a maximal run of tokens sharing an id; ``O`` tokens end a run."""
+        """A span is a maximal run of tokens sharing an id; ``O`` tokens end a run.
+
+        A run made only of skip words produces no span. Its token positions are
+        absorbed into the adjacent same-type span (``token_start``/``token_end``)
+        so the spans on either side still count as neighbours in
+        ``_calculate_combined_iou``.
+        """
         id_column = SPAN_ID_COLUMNS.get(column)
         if id_column is None:
             raise ValueError(
@@ -459,30 +465,49 @@ class SpanEvaluator(BaseEvaluator):
         run_tokens: list[str] = []
         run_starts: list[int] = []
         run_token_start = 0
+        # Skip-word-only run(s) of one type awaiting the next span:
+        # (entity_type, first token position).
+        dropped: tuple[str, int] | None = None
 
         def close(idx: int) -> None:
+            nonlocal dropped
             if run_type is None:
                 return
             normalized_tokens, normalized_starts = self._normalize_tokens(
                 run_tokens, run_starts
             )
-            if normalized_tokens:
-                spans.append(
-                    self.__create_span(
-                        entity_type=run_type,
-                        start_indices=run_starts,
-                        token_start=run_token_start,
-                        current_tokens=run_tokens,
-                        idx=idx,
-                        normalized_start_indices=normalized_starts,
-                        normalized_tokens=normalized_tokens,
-                    )
+            if not normalized_tokens:
+                previous = spans[-1] if spans else None
+                if (
+                    previous is not None
+                    and previous.entity_type == run_type
+                    and previous.token_end == run_token_start
+                ):
+                    previous.token_end = idx
+                elif dropped is None or dropped[0] != run_type:
+                    dropped = (run_type, run_token_start)
+                return
+            token_start = run_token_start
+            if dropped is not None and dropped[0] == run_type:
+                token_start = dropped[1]
+            dropped = None
+            spans.append(
+                self.__create_span(
+                    entity_type=run_type,
+                    start_indices=run_starts,
+                    token_start=token_start,
+                    current_tokens=run_tokens,
+                    idx=idx,
+                    normalized_start_indices=normalized_starts,
+                    normalized_tokens=normalized_tokens,
                 )
+            )
 
         rows = zip(df["token"], df["start_indices"], df[column], df[id_column])
         for idx, (token, token_start, label, span_id) in enumerate(rows):
             if span_id is None or label == "O":
                 close(idx)
+                dropped = None
                 run_id, run_type, run_tokens, run_starts = None, None, [], []
                 continue
             if span_id != run_id:
@@ -999,8 +1024,10 @@ class SpanEvaluator(BaseEvaluator):
         Character ranges are half-open ``[start, end)``, as in ``Span.iou``.
         The gap between two predictions on adjacent tokens (only whitespace)
         counts as covered, so adjacent fragments score the same as a single
-        prediction over the same tokens. Gaps left by unpredicted tokens stay
-        uncovered.
+        prediction over the same tokens. A skip-word-only fragment between two
+        others is dropped from the spans but keeps them adjacent (see
+        ``_create_spans``). Gaps left by unpredicted tokens stay uncovered,
+        including unpredicted skip words.
 
         :param annotation_span: (Span) The annotation span to match against.
         :param prediction_spans: (list[Span]) Prediction spans whose coverage
