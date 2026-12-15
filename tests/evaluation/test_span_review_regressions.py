@@ -382,11 +382,16 @@ def test_skip_word_only_fragment_keeps_neighbours_adjacent(
         tokens, gold, ["O" if f is None else "ORGANIZATION" for f in fragment_ids]
     )
     df[PREDICTION_SPAN_ID] = fragment_ids
-    metrics = (
-        SpanEvaluator(char_based=True)
-        .calculate_score_on_df(df, level="entity")
-        .per_type["ORGANIZATION"]
-    )
+    evaluator = SpanEvaluator(char_based=True)
+    # Spans keep the token range of their own tokens.
+    _, predictions = evaluator._process_sentence_spans(df)
+    assert [(s.token_start, s.token_end) for s in predictions] == [
+        (1, 2),
+        (len(tokens) - 1, len(tokens)),
+    ]
+    metrics = evaluator.calculate_score_on_df(df, level="entity").per_type[
+        "ORGANIZATION"
+    ]
     tp, fn, fp = expected
     assert (metrics.true_positives, metrics.false_negatives) == (tp, fn)
     assert metrics.false_positives == fp

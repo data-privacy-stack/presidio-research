@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 from typing import Literal
 
 import pandas as pd
@@ -430,7 +431,10 @@ class SpanEvaluator(BaseEvaluator):
         if not evaluation_result:
             evaluation_result = EvaluationResult()
 
-        annotation_spans, prediction_spans = self._process_sentence_spans(sentence_df)
+        annotation_spans = self._create_spans(df=sentence_df, column="annotation")
+        prediction_spans, skip_word_positions = self._build_spans(
+            df=sentence_df, column="prediction"
+        )
         errors_before = len(evaluation_result.model_errors)
         # Match predictions with annotations and update metrics
         evaluation_result = self._match_predictions_with_annotations(
@@ -438,6 +442,7 @@ class SpanEvaluator(BaseEvaluator):
             prediction_spans,
             evaluation_result,
             per_type,
+            skip_word_positions=skip_word_positions,
         )
         sentence_id = int(sentence_df["sentence_id"].iloc[0])
         for error in evaluation_result.model_errors[errors_before:]:
@@ -447,10 +452,21 @@ class SpanEvaluator(BaseEvaluator):
     def _create_spans(self, df: pd.DataFrame, column: str) -> list[Span]:
         """A span is a maximal run of tokens sharing an id; ``O`` tokens end a run.
 
-        A run made only of skip words produces no span. Its token positions are
-        absorbed into the adjacent same-type span (``token_start``/``token_end``)
-        so the spans on either side still count as neighbours in
-        ``_calculate_combined_iou``.
+        A run made only of skip words produces no span.
+        """
+        return self._build_spans(df, column)[0]
+
+    def _build_spans(
+        self, df: pd.DataFrame, column: str
+    ) -> tuple[list[Span], dict[str, set[int]]]:
+        """Build the spans of ``column`` and record dropped skip-word runs.
+
+        :param df: (pd.DataFrame) Token rows of one sentence.
+        :param column: (str) ``"annotation"`` or ``"prediction"``.
+        :return: (tuple) The spans (see ``_create_spans``), and the token
+            positions of skip-word-only runs, which produce no span, keyed by
+            entity type. ``_calculate_combined_iou`` uses these positions to
+            treat the spans on either side of such a run as neighbours.
         """
         id_column = SPAN_ID_COLUMNS.get(column)
         if id_column is None:
@@ -460,42 +476,27 @@ class SpanEvaluator(BaseEvaluator):
             )
 
         spans: list[Span] = []
+        skip_word_positions: dict[str, set[int]] = defaultdict(set)
         run_id = None
         run_type: str | None = None
         run_tokens: list[str] = []
         run_starts: list[int] = []
         run_token_start = 0
-        # Skip-word-only run(s) of one type awaiting the next span:
-        # (entity_type, first token position).
-        dropped: tuple[str, int] | None = None
 
         def close(idx: int) -> None:
-            nonlocal dropped
             if run_type is None:
                 return
             normalized_tokens, normalized_starts = self._normalize_tokens(
                 run_tokens, run_starts
             )
             if not normalized_tokens:
-                previous = spans[-1] if spans else None
-                if (
-                    previous is not None
-                    and previous.entity_type == run_type
-                    and previous.token_end == run_token_start
-                ):
-                    previous.token_end = idx
-                elif dropped is None or dropped[0] != run_type:
-                    dropped = (run_type, run_token_start)
+                skip_word_positions[run_type].update(range(run_token_start, idx))
                 return
-            token_start = run_token_start
-            if dropped is not None and dropped[0] == run_type:
-                token_start = dropped[1]
-            dropped = None
             spans.append(
                 self.__create_span(
                     entity_type=run_type,
                     start_indices=run_starts,
-                    token_start=token_start,
+                    token_start=run_token_start,
                     current_tokens=run_tokens,
                     idx=idx,
                     normalized_start_indices=normalized_starts,
@@ -507,7 +508,6 @@ class SpanEvaluator(BaseEvaluator):
         for idx, (token, token_start, label, span_id) in enumerate(rows):
             if span_id is None or label == "O":
                 close(idx)
-                dropped = None
                 run_id, run_type, run_tokens, run_starts = None, None, [], []
                 continue
             if span_id != run_id:
@@ -519,7 +519,7 @@ class SpanEvaluator(BaseEvaluator):
                 run_tokens.append(token)
                 run_starts.append(token_start)
         close(len(df))
-        return spans
+        return spans, skip_word_positions
 
     def __create_span(
         self,
@@ -628,6 +628,7 @@ class SpanEvaluator(BaseEvaluator):
         ann_span: Span,
         spans: list[Span],
         pairwise_ious: list[float],
+        skip_word_positions: Collection[int] = frozenset(),
     ) -> float:
         """Coverage of an annotation by a group of same-type spans.
 
@@ -635,12 +636,15 @@ class SpanEvaluator(BaseEvaluator):
         :param spans: (list[Span]) The overlapping prediction spans of one type.
         :param pairwise_ious: (list[float]) IoU of each span in ``spans``
             against ``ann_span``, parallel to ``spans`` (one entry per span).
+        :param skip_word_positions: (Collection[int]) Token positions of
+            dropped skip-word-only predictions of the same type (see
+            ``_calculate_combined_iou``).
         :return: (float) Exact pairwise IoU when ``spans`` has a single span,
             else the combined IoU of the whole group.
         """
         if len(spans) == 1:
             return pairwise_ious[0]
-        return self._calculate_combined_iou(ann_span, spans)
+        return self._calculate_combined_iou(ann_span, spans, skip_word_positions)
 
     def _assign_prediction_overlaps(
         self,
@@ -680,6 +684,7 @@ class SpanEvaluator(BaseEvaluator):
         prediction_spans: list[Span],
         evaluation_result: EvaluationResult,
         per_type: bool = True,
+        skip_word_positions: Mapping[str, Collection[int]] | None = None,
     ) -> EvaluationResult:
         """Match spans and update counts using two-sided counting.
 
@@ -717,10 +722,14 @@ class SpanEvaluator(BaseEvaluator):
 
         :param per_type: (bool) If True, update ``per_type`` metrics per entity
             type; if False, update the global ``pii_*`` counters only.
+        :param skip_word_positions: (Mapping[str, Collection[int]] | None)
+            Token positions of dropped skip-word-only predictions, by entity
+            type, as returned by ``_build_spans``.
         :return: (EvaluationResult) The same ``evaluation_result``, updated.
         """
         if not evaluation_result.model_errors:
             evaluation_result.model_errors = []
+        skip_word_positions = skip_word_positions or {}
 
         # Prediction spans that participated in >= 1 successful same-type match.
         successful_predictions: set[tuple[str, int, int]] = set()
@@ -747,7 +756,12 @@ class SpanEvaluator(BaseEvaluator):
 
             same_type_spans = spans_by_type.get(ann_type, [])
             iou = (
-                self._group_iou(ann_span, same_type_spans, iou_by_type[ann_type])
+                self._group_iou(
+                    ann_span,
+                    same_type_spans,
+                    iou_by_type[ann_type],
+                    skip_word_positions.get(ann_type, frozenset()),
+                )
                 if same_type_spans
                 else 0.0
             )
@@ -761,7 +775,10 @@ class SpanEvaluator(BaseEvaluator):
                     if other_type == ann_type:
                         continue
                     other_iou = self._group_iou(
-                        ann_span, other_spans, iou_by_type[other_type]
+                        ann_span,
+                        other_spans,
+                        iou_by_type[other_type],
+                        skip_word_positions.get(other_type, frozenset()),
                     )
                     if other_iou >= self.iou_threshold:
                         wrong_type_hits.append((other_type, other_spans, other_iou))
@@ -1017,21 +1034,26 @@ class SpanEvaluator(BaseEvaluator):
         self,
         annotation_span: Span,
         prediction_spans: list[Span],
+        skip_word_positions: Collection[int] = frozenset(),
     ) -> float:
         """
         Calculate the combined IoU of multiple prediction spans against an annotation span.
 
         Character ranges are half-open ``[start, end)``, as in ``Span.iou``.
-        The gap between two predictions on adjacent tokens (only whitespace)
-        counts as covered, so adjacent fragments score the same as a single
-        prediction over the same tokens. A skip-word-only fragment between two
-        others is dropped from the spans but keeps them adjacent (see
-        ``_create_spans``). Gaps left by unpredicted tokens stay uncovered,
+        The gap between two neighbouring predictions counts as covered, so
+        fragments score the same as a single prediction over the same tokens.
+        Two predictions are neighbours when every token between them was
+        predicted as a skip-word-only fragment of the same type, which produces
+        no span (``skip_word_positions``), or when there is no token between
+        them (only whitespace). Gaps left by unpredicted tokens stay uncovered,
         including unpredicted skip words.
 
         :param annotation_span: (Span) The annotation span to match against.
         :param prediction_spans: (list[Span]) Prediction spans whose coverage
             is pooled before computing the IoU.
+        :param skip_word_positions: (Collection[int]) Token positions of
+            dropped skip-word-only predictions of the same type as
+            ``prediction_spans``, from ``_build_spans``.
         :return: (float) Combined IoU value between 0 and 1; 0.0 when
             ``prediction_spans`` is empty.
         """
@@ -1052,10 +1074,8 @@ class SpanEvaluator(BaseEvaluator):
                 prediction_spans, key=lambda span: span.normalized_start_index or 0
             ):
                 start = pred_span.normalized_start_index or 0
-                if (
-                    previous is not None
-                    and previous.token_end is not None
-                    and previous.token_end == pred_span.token_start
+                if previous is not None and self._are_neighbours(
+                    previous, pred_span, skip_word_positions
                 ):
                     start = min(start, previous.normalized_end_index or 0)
                 pred_chars.update(range(start, pred_span.normalized_end_index or 0))
@@ -1065,3 +1085,27 @@ class SpanEvaluator(BaseEvaluator):
             return intersection / union if union > 0 else 0.0
 
         return self._token_iou(annotation_span, prediction_spans)
+
+    @staticmethod
+    def _are_neighbours(
+        previous: Span,
+        current: Span,
+        skip_word_positions: Collection[int],
+    ) -> bool:
+        """True if every token between ``previous`` and ``current`` was predicted.
+
+        :param previous: (Span) The earlier prediction.
+        :param current: (Span) The later prediction.
+        :param skip_word_positions: (Collection[int]) Token positions of
+            dropped skip-word-only predictions of the same type.
+        :return: (bool) True when there is no token between the two spans, or
+            every token between them is in ``skip_word_positions``.
+        """
+        if previous.token_end is None or current.token_start is None:
+            return False
+        if previous.token_end > current.token_start:
+            return False
+        return all(
+            position in skip_word_positions
+            for position in range(previous.token_end, current.token_start)
+        )

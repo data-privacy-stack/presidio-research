@@ -8,10 +8,11 @@ from presidio_evaluator.entity_mapping import (
     EntityHierarchy,
     MappedResults,
 )
+from presidio_evaluator.entity_mapping.data_objects import PREDICTION_SPAN_ID
 from presidio_evaluator.evaluation import EvaluationResult
 from presidio_evaluator.evaluation.span_evaluator import SpanEvaluator
 from presidio_evaluator.evaluation.token_evaluator import TokenEvaluator
-from tests.helpers import with_span_ids
+from tests.helpers import make_results_df, with_span_ids
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -570,3 +571,52 @@ class TestConfusionMatrixConsistency:
         assert branch.results.get(("PERSON", "LOCATION"), 0) == 0
         # The different-type predictions are only a spurious prediction
         assert branch.results.get(("O", "LOCATION"), 0) == 1
+
+
+# ---------------------------------------------------------------------------
+# Neighbouring prediction fragments at each level
+# ---------------------------------------------------------------------------
+
+
+class TestFragmentedPredictions:
+    """Neighbouring fragments jointly cover a gold span only at the levels
+    where they share a type."""
+
+    @pytest.mark.parametrize(
+        ("fragment_labels", "expected_by_level"),
+        [
+            (
+                ["PERSON", "PERSON"],
+                {"binary": (1, 0, 0), "branch": (1, 0, 0), "detailed": (1, 0, 0)},
+            ),
+            (
+                ["PERSON", "LOCATION"],
+                {"binary": (1, 0, 0), "branch": (0, 1, 1), "detailed": (0, 1, 1)},
+            ),
+        ],
+        ids=["same-type", "mixed-type"],
+    )
+    def test_li_na_fragments(self, fragment_labels, expected_by_level):
+        df = make_results_df(
+            ["I", "met", "Li", "Na", "today"],
+            ["O", "O", "PERSON", "PERSON", "O"],
+            ["O", "O", *fragment_labels, "O"],
+        )
+        df[PREDICTION_SPAN_ID] = [None, None, 0, 1, None]
+        mapper = CanonicalMapper()
+        mapper.analyze(df)
+        scores = SpanEvaluator(skip_words=[]).calculate_hierarchical_scores(
+            mapper.get_mapped_results_dataframe()
+        )
+        for level, (tp, fn, fp) in expected_by_level.items():
+            gold_type = "PII" if level == "binary" else "PERSON"
+            metrics = scores[level].per_type[gold_type]
+            assert (
+                metrics.true_positives,
+                metrics.false_negatives,
+                metrics.false_positives,
+            ) == (tp, fn, fp), level
+        # The LOCATION fragment is a separate false positive once types differ.
+        if "LOCATION" in fragment_labels:
+            for level in ("branch", "detailed"):
+                assert scores[level].per_type["LOCATION"].false_positives == 1
