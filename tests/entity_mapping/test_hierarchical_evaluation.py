@@ -583,23 +583,53 @@ class TestFragmentedPredictions:
     where they share a type."""
 
     @pytest.mark.parametrize(
-        ("fragment_labels", "expected_by_level"),
+        ("gold_label", "fragment_labels", "expected"),
         [
             (
+                "PERSON",
                 ["PERSON", "PERSON"],
-                {"binary": (1, 0, 0), "branch": (1, 0, 0), "detailed": (1, 0, 0)},
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"PERSON": (1, 0, 0)},
+                },
             ),
             (
+                "PERSON",
                 ["PERSON", "LOCATION"],
-                {"binary": (1, 0, 0), "branch": (0, 1, 1), "detailed": (0, 1, 1)},
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (0, 1, 1), "LOCATION": (0, 0, 1)},
+                    "detailed": {"PERSON": (0, 1, 1), "LOCATION": (0, 0, 1)},
+                },
+            ),
+            # Same branch, different detailed types: only detailed splits them.
+            (
+                "NAME",
+                ["NAME", "USERNAME"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"NAME": (0, 1, 1), "USERNAME": (0, 0, 1)},
+                },
+            ),
+            # Both fragments project to the gold NAME at the detailed level.
+            (
+                "NAME",
+                ["FIRST_NAME", "LAST_NAME"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"NAME": (1, 0, 0)},
+                },
             ),
         ],
-        ids=["same-type", "mixed-type"],
+        ids=["same-type", "different-branch", "same-branch", "projected-to-gold"],
     )
-    def test_li_na_fragments(self, fragment_labels, expected_by_level):
+    def test_li_na_fragments(self, gold_label, fragment_labels, expected):
         df = make_results_df(
             ["I", "met", "Li", "Na", "today"],
-            ["O", "O", "PERSON", "PERSON", "O"],
+            ["O", "O", gold_label, gold_label, "O"],
             ["O", "O", *fragment_labels, "O"],
         )
         df[PREDICTION_SPAN_ID] = [None, None, 0, 1, None]
@@ -608,15 +638,9 @@ class TestFragmentedPredictions:
         scores = SpanEvaluator(skip_words=[]).calculate_hierarchical_scores(
             mapper.get_mapped_results_dataframe()
         )
-        for level, (tp, fn, fp) in expected_by_level.items():
-            gold_type = "PII" if level == "binary" else "PERSON"
-            metrics = scores[level].per_type[gold_type]
-            assert (
-                metrics.true_positives,
-                metrics.false_negatives,
-                metrics.false_positives,
-            ) == (tp, fn, fp), level
-        # The LOCATION fragment is a separate false positive once types differ.
-        if "LOCATION" in fragment_labels:
-            for level in ("branch", "detailed"):
-                assert scores[level].per_type["LOCATION"].false_positives == 1
+        for level, expected_counts in expected.items():
+            counts = {
+                entity_type: (m.true_positives, m.false_negatives, m.false_positives)
+                for entity_type, m in scores[level].per_type.items()
+            }
+            assert counts == expected_counts, level
