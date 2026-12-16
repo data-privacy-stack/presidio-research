@@ -297,3 +297,102 @@ def test_title_only_span_is_scored_with_default_skip_words():
     result = evaluator.calculate_score_on_df(df)
     assert result.per_type["TITLE"].num_annotated == 1
     assert result.per_type["TITLE"].true_positives == 1
+
+
+def _fragmented_df(tokens, gold_label, fragment_ids, start_indices=None):
+    """Gold spans every non-O token; each prediction fragment has its own id."""
+    annotations = ["O" if f is None else gold_label for f in fragment_ids]
+    df = make_df(tokens, annotations, annotations)
+    df[PREDICTION_SPAN_ID] = fragment_ids
+    if start_indices is not None:
+        df["start_indices"] = start_indices
+    return df
+
+
+@pytest.mark.parametrize(
+    ("tokens", "fragment_ids", "start_indices"),
+    [
+        (["I", "met", "Li", "Na", "today"], [None, None, 0, 1, None], None),
+        (["moved", "to", "New", "York"], [None, None, 0, 1], None),
+        (
+            ["I", "met", "Li", "Na", "today"],
+            [None, None, 0, 1, None],
+            [0, 2, 6, 10, 13],
+        ),
+    ],
+    ids=["short-name", "eight-chars", "double-space"],
+)
+def test_adjacent_fragments_covering_an_annotation_match_at_default_threshold(
+    tokens, fragment_ids, start_indices
+):
+    """Whitespace between adjacent fragments is covered, with no phantom char."""
+    df = _fragmented_df(tokens, "PERSON", fragment_ids, start_indices)
+    metrics = (
+        SpanEvaluator(char_based=True, skip_words=[])
+        .calculate_score_on_df(df, level="entity")
+        .per_type["PERSON"]
+    )
+    assert metrics.true_positives == metrics.num_annotated == 1
+    assert metrics.num_predicted == 2
+    assert metrics.false_positives == metrics.false_negatives == 0
+
+
+@pytest.mark.parametrize(
+    ("fragment_ids", "single_ids"),
+    [
+        ([0, 1, None], [0, 0, None]),
+        ([0, None, 1], None),
+    ],
+    ids=["adjacent", "missing-middle-token"],
+)
+def test_combined_char_iou_only_bridges_adjacent_fragments(fragment_ids, single_ids):
+    """Adjacent fragments equal one span over the same tokens; a gap stays open."""
+    evaluator = SpanEvaluator(char_based=True, skip_words=[])
+    tokens = ["12", "Baker", "Street"]
+    df = _fragmented_df(tokens, "ADDRESS", [0, 0, 0])
+    df["prediction"] = ["O" if f is None else "ADDRESS" for f in fragment_ids]
+    df[PREDICTION_SPAN_ID] = fragment_ids
+    (gold,), fragments = evaluator._process_sentence_spans(df)
+    combined = evaluator._calculate_combined_iou(gold, fragments)
+    # Gold "12 Baker Street" is 15 chars; both cases cover 8 of them.
+    assert combined == pytest.approx(8 / 15)
+    if single_ids is not None:
+        df[PREDICTION_SPAN_ID] = single_ids
+        _, (single,) = evaluator._process_sentence_spans(df)
+        assert combined == pytest.approx(
+            evaluator.calculate_iou(gold, single, char_based=True)
+        )
+
+
+@pytest.mark.parametrize(
+    ("tokens", "fragment_ids", "expected"),
+    [
+        (["at", "Bank", "of", "America"], [None, 0, 1, 2], (1, 0, 0)),
+        (["at", "Bank", "of", "the", "America"], [None, 0, 1, 2, 3], (1, 0, 0)),
+        (["at", "Bank", "of", "America"], [None, 0, None, 1], (0, 1, 2)),
+    ],
+    ids=["skip-word-fragment", "two-skip-word-fragments", "skip-word-unpredicted"],
+)
+def test_skip_word_only_fragment_keeps_neighbours_adjacent(
+    tokens, fragment_ids, expected
+):
+    """A predicted skip-word fragment bridges its neighbours; an O skip word doesn't."""
+    gold = ["O"] + ["ORGANIZATION"] * (len(tokens) - 1)
+    df = make_df(
+        tokens, gold, ["O" if f is None else "ORGANIZATION" for f in fragment_ids]
+    )
+    df[PREDICTION_SPAN_ID] = fragment_ids
+    evaluator = SpanEvaluator(char_based=True)
+    # Spans keep the token range of their own tokens.
+    _, predictions = evaluator._process_sentence_spans(df)
+    assert [(s.token_start, s.token_end) for s in predictions] == [
+        (1, 2),
+        (len(tokens) - 1, len(tokens)),
+    ]
+    metrics = evaluator.calculate_score_on_df(df, level="entity").per_type[
+        "ORGANIZATION"
+    ]
+    tp, fn, fp = expected
+    assert (metrics.true_positives, metrics.false_negatives) == (tp, fn)
+    assert metrics.false_positives == fp
+    assert metrics.num_predicted == 2
