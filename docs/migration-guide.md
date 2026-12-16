@@ -52,7 +52,7 @@ evaluator = SpanEvaluator(
     entities_to_keep=list(entities_to_keep),
     iou_threshold=0.75,
 )
-scores = evaluator.calculate_score_on_df(per_type=True, results_df=mapped_results.detailed)
+scores = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)
 ```
 
 ---
@@ -109,10 +109,13 @@ scores = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)
 If you call `evaluate_all()` you will get a hard `DeprecationError` at runtime:
 
 ```
-DeprecationError: evaluate_all() has been removed. Use the three-step pipeline instead:
-    results_df = model.predict_dataset(dataset)
-    mapped_df  = mapper.get_mapped_results_dataframe(results_df)
-    scores     = evaluator.calculate_score_on_df(per_type=True, results_df=mapped_df)
+DeprecationError: evaluate_all() has been removed. Use the new 3-step pipeline:
+  1. results_df = model.predict_dataset(dataset)
+  2. mapper = CanonicalMapper()
+     mapper.analyze(results_df)
+     mapped_results = mapper.get_mapped_results_dataframe()
+  3. result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)
+See notebooks/4_Evaluate_Presidio_Analyzer.ipynb for a full example.
 ```
 
 **Fix:** Follow the three-step pipeline shown above.
