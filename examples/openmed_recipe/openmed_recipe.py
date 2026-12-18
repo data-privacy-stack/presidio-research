@@ -12,13 +12,13 @@ Install:
     pip install presidio-analyzer transformers torch
     python -m spacy download en_core_web_lg
 
-Key step beyond notebook 5: merge adjacent same-type spans. OpenMed
-emits first/last name and street/city/state separately; most gold
-schemas annotate one PERSON / one LOCATION span, so unmerged
-fragments fail span-IoU scoring and double-count in anonymization.
-Merging is a span-granularity fix, not extra detection: token- and
-character-level binary scores are unchanged by it (see the
-ablation in the evaluation doc).
+Optional step beyond notebook 5: merge adjacent same-type spans.
+OpenMed emits first/last name and street/city/state separately.
+Merging is a span-granularity choice for downstream consumers
+that need one span per entity; under this repo's SpanEvaluator
+it lowers entity F1 and binary F2 on both evaluation datasets
+(see the ablation in the evaluation doc), so it is not applied
+by default in the evaluation.
 """
 
 from __future__ import annotations

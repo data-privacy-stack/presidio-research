@@ -3,8 +3,10 @@
 Configs: vanilla (spaCy en_core_web_lg + pattern recognizers),
 openmed (SpacyRecognizer replaced by HuggingFaceNerRecognizer),
 hybrid (both NERs). Each is scored with and without the
-merge_adjacent step, at typed span IoU >= 0.75 plus character
-leakage/excess and token/character binary scores.
+merge_adjacent step, using this repo's SpanEvaluator only
+(IoU >= 0.75): per-entity precision/recall/F1 (micro-aggregated
+from the evaluator's per-type counts) and binary PII-vs-O
+precision/recall/F1/F2. No scoring is implemented in this script.
 
 Datasets:
 - synth_dataset_v2.json from this repo's data/ (1,500 samples).
@@ -40,8 +42,6 @@ import argparse
 import hashlib
 import json
 import random
-import re
-import statistics
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -130,7 +130,9 @@ def load_synth(path):
         gold, context = [], []
         for ann in row.get("spans", []):
             mapped = GOLD_ENTITY_MAPPING.get(ann["entity_type"])
-            span = Span(ann["start_position"], ann["end_position"], mapped or ann["entity_type"])
+            span = Span(
+                ann["start_position"], ann["end_position"], mapped or ann["entity_type"]
+            )
             if mapped is None:
                 excluded[ann["entity_type"]] += 1
                 context.append(span)
@@ -175,163 +177,122 @@ def split_samples(samples, holdout_fraction=0.3):
     return tuning, holdout
 
 
-# --- scoring ---------------------------------------------------------------
-
-def _iou(a, b):
-    inter = max(0, min(a.end, b.end) - max(a.start, b.start))
-    union = (a.end - a.start) + (b.end - b.start) - inter
-    return inter / union if union else 0.0
-
-
-def typed_counts(samples):
-    """Exclusive same-type assignment at IoU >= threshold."""
-    tp = fp = fn = 0
-    per_type = {}
-    for s in samples:
-        gold = list(s.gold)
-        used = set()
-        for p in sorted(s.predictions, key=lambda x: -(x.score or 0)):
-            best, best_iou = None, 0.0
-            for i, g in enumerate(gold):
-                if i in used or g.entity_type != p.entity_type:
-                    continue
-                iou = _iou(p, g)
-                if iou > best_iou:
-                    best, best_iou = i, iou
-            bucket = per_type.setdefault(p.entity_type, Counter())
-            if best is not None and best_iou >= IOU_THRESHOLD:
-                used.add(best)
-                tp += 1
-                bucket["tp"] += 1
-            else:
-                fp += 1
-                bucket["fp"] += 1
-        for i, g in enumerate(gold):
-            if i not in used:
-                fn += 1
-                per_type.setdefault(g.entity_type, Counter())["fn"] += 1
-    return tp, fp, fn, per_type
-
-
-def _prf(tp, fp, fn):
-    p = tp / (tp + fp) if tp + fp else 0.0
-    r = tp / (tp + fn) if tp + fn else 0.0
-    return {
-        "precision": p,
-        "recall": r,
-        "f1": 2 * p * r / (p + r) if p + r else 0.0,
-        "f2": 5 * p * r / (4 * p + r) if p + r else 0.0,
-        "tp": tp,
-        "fp": fp,
-        "fn": fn,
-    }
-
-
-def coverage(samples):
-    """Leakage = gold chars no prediction covers; excess = predicted
-    non-gold chars / predicted chars. Type-agnostic, asymmetric."""
-    leaked = gold_chars = excess = pred_chars = 0
-    for s in samples:
-        gold = set()
-        for g in s.gold:
-            gold.update(range(g.start, g.end))
-        pred = set()
-        for p in s.predictions:
-            pred.update(range(p.start, p.end))
-        leaked += len(gold - pred)
-        gold_chars += len(gold)
-        excess += len(pred - gold)
-        pred_chars += len(pred)
-    return {
-        "leakage": leaked / gold_chars if gold_chars else None,
-        "excess": excess / pred_chars if pred_chars else None,
-    }
-
-
-def binary(samples, level):
-    """Binary PII vs O at character or whitespace-token level."""
-    tp = fp = fn = 0
-    for s in samples:
-        if level == "char":
-            gold, pred = set(), set()
-            for g in s.gold:
-                gold.update(range(g.start, g.end))
-            for p in s.predictions:
-                pred.update(range(p.start, p.end))
-            tp += len(gold & pred)
-            fp += len(pred - gold)
-            fn += len(gold - pred)
-        else:
-            for m in re.finditer(r"\S+", s.full_text):
-                g = any(m.start() < x.end and x.start < m.end() for x in s.gold)
-                p = any(m.start() < x.end and x.start < m.end() for x in s.predictions)
-                tp += bool(g and p)
-                fp += bool(p and not g)
-                fn += bool(g and not p)
-    return _prf(tp, fp, fn)
+# --- scoring (SpanEvaluator only) -------------------------------------------
 
 
 def report(samples):
-    tp, fp, fn, per_type = typed_counts(samples)
+    """Score samples with presidio_evaluator's SpanEvaluator.
+
+    Returns per-entity metrics (beta=1) micro-aggregated from the
+    evaluator's per-type counts, plus binary PII-vs-O metrics
+    (F1 and F2). All matching/counting is the evaluator's.
+    """
+    from presidio_evaluator.data_objects import InputSample
+    from presidio_evaluator.data_objects import Span as EvaluatorSpan
+    from presidio_evaluator.evaluation import SpanEvaluator
+    from presidio_evaluator.models.base_model import BaseModel
+
+    class CachedModel(BaseModel):
+        def __init__(self, pred_samples):
+            super().__init__()
+            self.preds = [sample.predictions for sample in pred_samples]
+
+        def predict(self, sample, **kwargs):
+            raise NotImplementedError
+
+        def batch_predict(self, dataset, **kwargs):
+            raise NotImplementedError
+
+        def batch_predict_spans(self, dataset, **kwargs):
+            return [
+                [
+                    EvaluatorSpan(
+                        entity_type=pred.entity_type,
+                        entity_value=sample.full_text[pred.start : pred.end],
+                        start_position=pred.start,
+                        end_position=pred.end,
+                    )
+                    for pred in preds
+                ]
+                for sample, preds in zip(dataset, self.preds, strict=True)
+            ]
+
+    dataset = [
+        InputSample(
+            full_text=sample.full_text,
+            sample_id=index,
+            create_tags_from_span=True,
+            spans=[
+                EvaluatorSpan(
+                    entity_type=gold.entity_type,
+                    entity_value=sample.full_text[gold.start : gold.end],
+                    start_position=gold.start,
+                    end_position=gold.end,
+                )
+                for gold in sample.gold
+            ],
+        )
+        for index, sample in enumerate(samples)
+    ]
+    results_df = CachedModel(samples).predict_dataset(dataset)
+    evaluator = SpanEvaluator(iou_threshold=IOU_THRESHOLD)
+    entity_result = evaluator.calculate_score_on_df(
+        results_df=results_df, beta=1, level="entity"
+    )
+    binary_f1 = evaluator.calculate_score_on_df(
+        results_df=results_df, beta=1, level="pii"
+    )
+    binary_f2 = evaluator.calculate_score_on_df(
+        results_df=results_df, beta=2, level="pii"
+    )
+
+    per_entity = {
+        entity_type: {
+            "precision": metrics.precision,
+            "recall": metrics.recall,
+            "f1": metrics.f_beta,
+            "tp": metrics.true_positives,
+            "fp": metrics.false_positives,
+            "fn": metrics.false_negatives,
+        }
+        for entity_type, metrics in sorted(entity_result.per_type.items())
+    }
+    tp = sum(m["tp"] for m in per_entity.values())
+    fp = sum(m["fp"] for m in per_entity.values())
+    fn = sum(m["fn"] for m in per_entity.values())
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
     return {
-        "typed": _prf(tp, fp, fn),
-        "per_entity_f1": {
-            t: _prf(c["tp"], c["fp"], c["fn"])["f1"]
-            for t, c in sorted(per_type.items())
-        },
-        **coverage(samples),
-        "char_binary": binary(samples, "char"),
-        "token_binary": binary(samples, "token"),
+        "span_evaluator": {
+            "iou_threshold": IOU_THRESHOLD,
+            "entity_micro": {
+                "precision": precision,
+                "recall": recall,
+                "f1": (
+                    2 * precision * recall / (precision + recall)
+                    if precision + recall
+                    else 0.0
+                ),
+                "tp": tp,
+                "fp": fp,
+                "fn": fn,
+            },
+            "per_entity": per_entity,
+            "pii_binary": {
+                "precision": binary_f1.pii_precision,
+                "recall": binary_f1.pii_recall,
+                "f1": binary_f1.pii_f,
+                "f2": binary_f2.pii_f,
+                "tp": binary_f1.pii_true_positives,
+                "fp": binary_f1.pii_false_positives,
+                "fn": binary_f1.pii_false_negatives,
+            },
+        }
     }
 
 
-def bootstrap_delta(base, cand, seed=SEED, n=2000):
-    def stats(samples):
-        out = []
-        for s in samples:
-            tp, fp, fn, _ = typed_counts([s])
-            gold = set()
-            for g in s.gold:
-                gold.update(range(g.start, g.end))
-            pred = set()
-            for p in s.predictions:
-                pred.update(range(p.start, p.end))
-            out.append((tp, fp, fn, len(gold - pred), len(gold)))
-        return out
-
-    base_stats, cand_stats = stats(base), stats(cand)
-    rng = random.Random(seed)
-    idx = list(range(len(base_stats)))
-    df1s, dleaks = [], []
-    for _ in range(n):
-        pick = [rng.choice(idx) for _ in idx]
-
-        def agg(st):
-            tp = sum(st[i][0] for i in pick)
-            fp = sum(st[i][1] for i in pick)
-            fn = sum(st[i][2] for i in pick)
-            leaked = sum(st[i][3] for i in pick)
-            gold = sum(st[i][4] for i in pick)
-            return (2 * tp / (2 * tp + fp + fn) if tp else 0.0), (
-                leaked / gold if gold else 0.0
-            )
-
-        bf1, bleak = agg(base_stats)
-        cf1, cleak = agg(cand_stats)
-        df1s.append(cf1 - bf1)
-        dleaks.append((cleak - bleak) * 100)
-
-    def ci(xs):
-        xs = sorted(xs)
-        return {
-            "mean": statistics.mean(xs),
-            "ci95": [xs[int(0.025 * len(xs))], xs[int(0.975 * len(xs))]],
-        }
-
-    return {"d_f1": ci(df1s), "d_leakage_pp": ci(dleaks)}
-
-
 # --- prediction production --------------------------------------------------
+
 
 def vanilla_predictions(samples, cache_path):
     if Path(cache_path).exists():
@@ -361,7 +322,9 @@ def hf_predictions(samples, cache_path, model_name):
         return json.loads(Path(cache_path).read_text()), None
     from transformers import pipeline
 
-    pipe = pipeline("token-classification", model=model_name, aggregation_strategy="first")
+    pipe = pipeline(
+        "token-classification", model=model_name, aggregation_strategy="first"
+    )
     order = sorted(range(len(samples)), key=lambda i: len(samples[i].full_text))
     preds, t0, batch_size = {}, time.time(), 32
     for start in range(0, len(order), batch_size):
@@ -447,15 +410,21 @@ def main():
     for name, (samples, meta) in datasets.items():
         tuning, holdout = split_samples(samples)
         vanilla = vanilla_predictions(samples, cache / f"vanilla_{name}.json")
-        hf, latency = hf_predictions(samples, cache / f"hf_{tag}_{name}.json", args.model)
-        ds = {"meta": meta, "split": {"tuning": len(tuning), "holdout": len(holdout)},
-              "hf_latency": latency, "configs": {}}
+        hf, latency = hf_predictions(
+            samples, cache / f"hf_{tag}_{name}.json", args.model
+        )
+        ds = {
+            "meta": meta,
+            "split": {"tuning": len(tuning), "holdout": len(holdout)},
+            "hf_latency": latency,
+            "configs": {},
+        }
         for config in ("vanilla", "openmed", "hybrid"):
             # Threshold sweep on tuning only (merged); inert below 0.5.
             sweep = {}
             for thr in (0.0, 0.3, 0.5, 0.7, 0.85):
                 tuned = merged(compose(tuning, vanilla, hf, config, thr))
-                sweep[str(thr)] = report(tuned)["typed"]["f1"]
+                sweep[str(thr)] = report(tuned)["span_evaluator"]["entity_micro"]["f1"]
             full_unmerged = compose(samples, vanilla, hf, config, 0.3)
             full_merged = merged(full_unmerged)
             hold_merged = merged(compose(holdout, vanilla, hf, config, 0.3))
@@ -465,17 +434,14 @@ def main():
                 "full_unmerged": report(full_unmerged),
                 "holdout_merged": report(hold_merged),
             }
-            if config != "vanilla":
-                base = compose(samples, vanilla, hf, "vanilla", 0.3)
-                ds["configs"][config]["bootstrap_vs_vanilla_merged"] = bootstrap_delta(
-                    base, full_merged
-                )
-            r = ds["configs"][config]["full_merged"]
-            u = ds["configs"][config]["full_unmerged"]
+            r = ds["configs"][config]["full_merged"]["span_evaluator"]
+            u = ds["configs"][config]["full_unmerged"]["span_evaluator"]
             print(
-                f"{name} {config}: typed F1 merged={r['typed']['f1']:.3f} "
-                f"unmerged={u['typed']['f1']:.3f} leakage={r['leakage']:.3f} "
-                f"tokenF1={r['token_binary']['f1']:.3f}"
+                f"{name} {config}: SpanEvaluator entity F1 "
+                f"merged={r['entity_micro']['f1']:.3f} "
+                f"unmerged={u['entity_micro']['f1']:.3f} "
+                f"binary F2 merged={r['pii_binary']['f2']:.3f} "
+                f"unmerged={u['pii_binary']['f2']:.3f}"
             )
         results["datasets"][name] = ds
     Path(args.out).write_text(json.dumps(results, indent=1, default=str))
