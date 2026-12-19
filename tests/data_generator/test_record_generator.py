@@ -39,6 +39,18 @@ def test_record_generator(foo_provider, template, expected):
     assert res.full_text == expected
 
 
+def test_record_generator_nan_value_uses_faker(foo_provider):
+    records = [{"name": "1", "foo": float("nan")}]
+
+    generator = RecordGenerator(records=records)
+
+    faker = Faker(generator=generator)
+    faker.add_provider(foo_provider)
+
+    res = faker.parse("{{name}} {{foo}}", add_spans=True)
+    assert res.full_text == "1 bar"
+
+
 @pytest.mark.parametrize("add_spans", [(True, False)])
 def test_multiple_generations(foo_provider, add_spans):
     template1 = "My name is {{name}}, {{email}}"
