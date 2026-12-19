@@ -396,3 +396,27 @@ def test_skip_word_only_fragment_keeps_neighbours_adjacent(
     assert (metrics.true_positives, metrics.false_negatives) == (tp, fn)
     assert metrics.false_positives == fp
     assert metrics.num_predicted == 2
+
+
+@pytest.mark.parametrize("char_based", [False, True])
+@pytest.mark.parametrize("threshold", [0.45, 0.65])
+def test_extra_overlap_does_not_spoil_a_better_single_match(char_based, threshold):
+    # "John Smith" covers the last two of three gold tokens. The other
+    # prediction only touches "Mr" and lowers the combined token IoU to 1/2.
+    df = make_df(
+        ["Today", "we", "met", "Mr", "John", "Smith"],
+        ["O"] * 3 + ["NAME"] * 3,
+        ["NAME"] * 6,
+    )
+    df[PREDICTION_SPAN_ID] = [0, 0, 0, 0, 1, 1]
+    evaluator = SpanEvaluator(
+        iou_threshold=threshold, char_based=char_based, skip_words=[]
+    )
+    result = evaluator.calculate_score_on_df(df, level="both")
+
+    metrics = result.per_type["NAME"]
+    assert metrics.recall == result.pii_recall == 1
+    assert metrics.precision == result.pii_precision == 0.5
+    assert metrics.false_positives == result.pii_false_positives == 1
+    assert result.results == {("NAME", "NAME"): 1, ("O", "NAME"): 1}
+    assert [(e.error_type, e.start) for e in result.model_errors] == [(ErrorType.FP, 0)]

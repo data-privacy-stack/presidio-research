@@ -81,7 +81,9 @@ The matching process follows these steps:
    independently of input order
 2. For each annotation, group only its assigned predictions by entity type
 3. Calculate pairwise IoU for a single prediction or combined IoU for several
-   predictions of one type
+   predictions of one type. For the annotation's own type, use the best
+   individual prediction if its IoU exceeds the combined IoU. Only that
+   prediction receives credit if it meets the threshold
 4. Determine match status based on IoU threshold and entity type
 
 > For a detailed breakdown of different matching scenarios and examples, see
@@ -141,8 +143,8 @@ so `calculate_score_on_df(level="both")` records each error once.
 1. Assign each overlapping prediction to one annotation using the matching
    preference and tie-breaking rules above
 2. For each annotation, group only its assigned predictions by entity type
-3. Calculate the same-type coverage (pairwise IoU for a single span, combined
-   IoU for several)
+3. Use the higher of the best individual and combined same-type IoUs,
+   keeping the group on ties
 4. Determine match status based on IoU and entity type
 5. Count each prediction span once: credited if it participated in a
    successful match, otherwise a false positive
