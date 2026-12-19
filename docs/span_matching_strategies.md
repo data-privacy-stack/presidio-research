@@ -109,9 +109,10 @@ When an annotation has multiple assigned prediction spans:
 
 ### 1. Multiple Spans of Same Type
 
-Spans of the same type are combined, and their collective IoU is calculated.
-The combined IoU decides the annotation's verdict; the spans themselves are
-counted individually in `num_predicted`:
+For predictions of the annotation's type, compare the combined IoU with the
+best individual IoU. If one span scores higher than the group, only that span
+can receive credit. Otherwise the group is scored together. Each prediction
+still counts individually in `num_predicted`:
 
 - **Example**:
     - Text: "New York Mets"

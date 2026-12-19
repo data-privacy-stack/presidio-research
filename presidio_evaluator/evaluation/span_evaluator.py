@@ -655,8 +655,7 @@ class SpanEvaluator(BaseEvaluator):
 
         Prefer a same-type match meeting the IoU threshold, then the greatest
         IoU. Ties prefer the same type, then the earliest gold span (and its end
-        and type), independently of input order. Predictions assigned to one
-        gold span still use the existing per-type cumulative-IoU aggregation.
+        and type), independently of input order. Coverage is scored after assignment.
         """
         assigned: dict[Span, list[tuple[Span, float]]] = defaultdict(list)
         for pred_span in sorted(prediction_spans, key=lambda span: span.start_position):
@@ -766,6 +765,15 @@ class SpanEvaluator(BaseEvaluator):
                 else 0.0
             )
 
+            if len(same_type_spans) > 1:
+                # An overextended neighbour can lower the combined IoU. Only
+                # credit the better single span in that case. Keep ties pooled.
+                pairwise = iou_by_type[ann_type]
+                best = pairwise.index(max(pairwise))
+                if pairwise[best] > iou:
+                    iou = pairwise[best]
+                    same_type_spans = [same_type_spans[best]]
+
             # Wrong-entity analysis: another type covering this annotation at
             # IoU >= threshold. Collected first so the FN branch can put the
             # wrong type (rather than "O") in the confusion matrix.
@@ -861,8 +869,8 @@ class SpanEvaluator(BaseEvaluator):
             if pred_key in overlapping_predictions:
                 explanation = (
                     f"Entity {pred_span.entity_type} falsely detected: overlaps "
-                    f"annotation(s) but no match reached "
-                    f"threshold={self.iou_threshold}"
+                    f"annotation(s) but was not part of a successful match "
+                    f"at threshold={self.iou_threshold}"
                 )
             else:
                 explanation = (
