@@ -691,8 +691,8 @@ class SpanEvaluator(BaseEvaluator):
         Each overlapping prediction is assigned to exactly one annotation
         before scoring. Recall side (per annotation): each annotation asks
         whether its assigned predictions of the same type cover it at
-        IoU >= threshold, individually or combined. Covered -> true positive
-        (recall hit), otherwise false negative.
+        IoU >= threshold. A passing group credits all its spans; if it fails,
+        only the best individual span can earn credit.
 
         Precision side (per prediction): each prediction span enters
         num_predicted exactly once, no matter how many annotations it
@@ -765,6 +765,12 @@ class SpanEvaluator(BaseEvaluator):
                 if same_type_spans
                 else 0.0
             )
+            if len(same_type_spans) > 1 and iou < self.iou_threshold:
+                pairwise_ious = iou_by_type[ann_type]
+                best_iou = max(pairwise_ious)
+                if best_iou >= self.iou_threshold:
+                    same_type_spans = [same_type_spans[pairwise_ious.index(best_iou)]]
+                    iou = best_iou
 
             # Wrong-entity analysis: another type covering this annotation at
             # IoU >= threshold. Collected first so the FN branch can put the
@@ -861,7 +867,7 @@ class SpanEvaluator(BaseEvaluator):
             if pred_key in overlapping_predictions:
                 explanation = (
                     f"Entity {pred_span.entity_type} falsely detected: overlaps "
-                    f"annotation(s) but no match reached "
+                    f"annotation(s) but was not credited at "
                     f"threshold={self.iou_threshold}"
                 )
             else:

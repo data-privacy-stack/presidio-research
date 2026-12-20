@@ -310,6 +310,43 @@ def _fragmented_df(tokens, gold_label, fragment_ids, start_indices=None):
 
 
 @pytest.mark.parametrize(
+    ("char_based", "threshold", "suffix", "expected_fp"),
+    [
+        (True, 0.9, ["Smith"], 1),
+        (True, 0.9, ["Li"], 0),
+        (False, 0.75, ["Smith", "Jr"], 1),
+    ],
+    ids=["brushing-neighbour", "both-pass", "token-exact-threshold"],
+)
+def test_credit_best_individual_only_when_combined_match_fails(
+    char_based, threshold, suffix, expected_fp
+):
+    raw = make_df(
+        ["Alexander", "Christopher", "Montgomery", "J", *suffix],
+        ["NAME"] * 4 + ["O"] * len(suffix),
+        ["FIRSTNAME"] * 3 + ["LASTNAME"] * (1 + len(suffix)),
+    )
+    mapper = CanonicalMapper()
+    mapper.analyze(raw)
+    mapped = mapper.get_mapped_results_dataframe()
+    evaluator = SpanEvaluator(char_based=char_based, iou_threshold=threshold)
+    for level in ("binary", "branch", "detailed"):
+        df = mapped.get_level(level)
+        result = evaluator.calculate_score_on_df(df, level="both")
+        label = df["annotation"].iloc[0]
+        metrics = result.per_type[label]
+        assert metrics.num_predicted == result.pii_predicted == 2
+        assert metrics.true_positives == result.pii_true_positives == 1
+        assert metrics.false_negatives == result.pii_false_negatives == 0
+        assert metrics.false_positives == result.pii_false_positives == expected_fp
+        assert result.results[(label, label)] == 1
+        assert result.results.get(("O", label), 0) == expected_fp
+        assert [(e.error_type, e.full_text) for e in result.model_errors] == [
+            (ErrorType.FP, " ".join(["J", *suffix]))
+        ] * expected_fp
+
+
+@pytest.mark.parametrize(
     ("tokens", "fragment_ids", "start_indices"),
     [
         (["I", "met", "Li", "Na", "today"], [None, None, 0, 1, None], None),
