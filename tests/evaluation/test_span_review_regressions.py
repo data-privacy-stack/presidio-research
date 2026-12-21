@@ -369,6 +369,29 @@ def test_fn_cites_best_individual_when_it_beats_failing_group():
 
 
 @pytest.mark.parametrize(
+    ("suffix", "expected_o_cell", "expected_iou"),
+    [(["Smith"], 1, "0.94"), (["Li"], 1, "0.94"), ([], 0, "1.00")],
+    ids=["group-fails", "group-passes-but-single-is-higher", "group-is-higher"],
+)
+def test_wrong_type_scored_with_higher_of_group_and_best_individual(
+    suffix, expected_o_cell, expected_iou
+):
+    tokens = ["Alexander", "Christopher", "Montgomery", "J", *suffix]
+    df = make_df(tokens, ["NAME"] * 4 + ["O"] * len(suffix), ["LOCATION"] * len(tokens))
+    df[PREDICTION_SPAN_ID] = [0, 0, 0] + [1] * (1 + len(suffix))
+    result = SpanEvaluator(
+        char_based=True, iou_threshold=0.9, skip_words=[]
+    ).calculate_score_on_df(df, level="entity")
+
+    assert result.results[("NAME", "LOCATION")] == 1
+    assert result.results.get(("NAME", "O"), 0) == 0
+    assert result.results.get(("O", "LOCATION"), 0) == expected_o_cell
+    assert result.per_type["LOCATION"].false_positives == 2
+    [wrong] = [e for e in result.model_errors if e.error_type == ErrorType.WrongEntity]
+    assert f"iou={expected_iou}" in wrong.explanation
+
+
+@pytest.mark.parametrize(
     ("tokens", "fragment_ids", "start_indices"),
     [
         (["I", "met", "Li", "Na", "today"], [None, None, 0, 1, None], None),

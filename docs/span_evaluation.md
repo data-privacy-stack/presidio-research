@@ -121,7 +121,10 @@ The confusion matrix (`EvaluationResult.results`) is annotation-centric:
   `num_annotated` per type. When several types reach the threshold on the same
   annotation (possible at thresholds of 0.5 or below), the annotation's own
   type claims the cell; otherwise the wrong type with the highest IoU does.
-  Spans of the other types are false positives in the `"O"` row.
+  Spans of the other types are false positives in the `"O"` row. A wrong type
+  is scored like the annotation's own type (the higher of its combined and best
+  individual IoU), and only its winning selection is represented by the
+  wrong-type cell.
 - The `"O"` row holds prediction spans that appear in no annotation cell: false
   positives that overlap nothing, or overlap an annotation below the threshold.
   A prediction already represented by a `(type, predicted type)` cell is not
