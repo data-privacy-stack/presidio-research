@@ -110,15 +110,17 @@ When an annotation has multiple assigned prediction spans:
 ### 1. Multiple Spans of Same Type
 
 Spans of the same type are combined, and their collective IoU is calculated.
-If the combined IoU meets the threshold, all spans receive credit, even if
-one scores higher alone. Otherwise, only the span with the highest individual
-IoU receives credit if it meets the threshold. The evaluator does not try
-other subsets. Each span counts once in `num_predicted`.
+The annotation is scored with the higher of the combined IoU and the best
+individual IoU, and only that selection receives credit: all spans when the
+combined IoU is at least as high, otherwise only the best individual span.
+The evaluator does not try other subsets. Each span counts once in
+`num_predicted`, and each uncredited span is a false positive.
 
 For example, at a character IoU threshold of 0.9, `Alexander Christopher Montgomery`
 scores 0.941 against `Alexander Christopher Montgomery J`. Adding `J Smith`
-lowers the combined score to 0.850. The first span earns the match and
-`J Smith` counts as one FP.
+lowers the combined score to 0.850, and adding `J Li` lowers it to 0.919. In
+both cases the first span earns the match and the other span counts as one FP,
+even though the `J Li` group would pass on its own.
 
 - **Example**:
     - Text: "New York Mets"
@@ -178,5 +180,5 @@ one `(PERSON, "O")` cell, not two wrong-type cells.
 - **Annotation**: [ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS]
 - **Prediction**: [ADDRESS, ADDRESS, ADDRESS, LOCATION, LOCATION, LOCATION, ADDRESS]
 - **Result**:
-    - ADDRESS is a TP if the combined or best individual IoU meets the threshold, otherwise an FN
+    - ADDRESS is a TP if the higher of the combined and best individual IoU meets the threshold, otherwise an FN
     - LOCATION is counted as a FP

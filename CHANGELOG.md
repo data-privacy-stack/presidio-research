@@ -24,9 +24,10 @@
   `true_positives` counts covered annotations, so several fragments jointly
   matching one annotation yield one recall hit but multiple credited predictions.
   Thus `true_positives / num_predicted` is not a valid general precision formula.
-  If a same-type group fails combined IoU, `SpanEvaluator` credits its best
-  individual span if it meets the threshold (#220). Passing groups still
-  credit every span. Each uncredited span counts as one FP; a wide span
+  If an annotation has several same-type spans, `SpanEvaluator` scores the
+  higher of their combined IoU and the best individual IoU, and credits only
+  that selection (#220): the whole group, or just the best span when it scores
+  strictly higher alone. Each uncredited span counts as one FP; a wide span
   missing several annotations counts only one FP. A span matching one annotation
   and brushing another incurs an FN for the latter, not an extra FP.
   This fixes annotations counted as both FN and TP and prediction totals that

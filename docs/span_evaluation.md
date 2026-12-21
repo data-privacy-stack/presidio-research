@@ -80,9 +80,8 @@ The matching process follows these steps:
    the same type, then earliest annotation start, earliest end, and entity type,
    independently of input order
 2. For each annotation, group only its assigned predictions by entity type
-3. Calculate pairwise IoU for a single prediction or combined IoU for several
-   predictions of one type. If the same-type group falls below the threshold,
-   check its best individual prediction instead
+3. Calculate pairwise IoU for a single prediction, or for several predictions
+   of one type the higher of their combined IoU and the best individual IoU
 4. Determine match status based on IoU threshold and entity type
 
 > For a detailed breakdown of different matching scenarios and examples, see
@@ -142,8 +141,8 @@ so `calculate_score_on_df(level="both")` records each error once.
 1. Assign each overlapping prediction to one annotation using the matching
    preference and tie-breaking rules above
 2. For each annotation, group only its assigned predictions by entity type
-3. Calculate the same-type coverage (pairwise IoU for a single span, combined
-   IoU for several, falling back to the best individual if the group fails)
+3. Calculate the same-type coverage (pairwise IoU for a single span; for
+   several, the higher of the combined IoU and the best individual IoU)
 4. Determine match status based on IoU and entity type
 5. Count each prediction span once: credited if it participated in a
    successful match, otherwise a false positive
@@ -155,7 +154,7 @@ See more info on the [Span Matching Strategies](span_matching_strategies.md) doc
 - Every annotation is counted once in `num_annotated` and receives one verdict
   (TP or FN), regardless of how many predictions or types intersect with it
 - Every prediction span is counted once in `num_predicted` — a span is not
-  re-counted per annotation it overlaps. A passing group credits all its spans;
-  a successful fallback credits only the best individual. Each uncredited
-  span counts as one FP
+  re-counted per annotation it overlaps. Only the higher-scoring selection
+  is credited: the whole group, or just the best individual span. Each
+  uncredited span counts as one FP
 - Different entity types are counted separately

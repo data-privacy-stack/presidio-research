@@ -691,8 +691,10 @@ class SpanEvaluator(BaseEvaluator):
         Each overlapping prediction is assigned to exactly one annotation
         before scoring. Recall side (per annotation): each annotation asks
         whether its assigned predictions of the same type cover it at
-        IoU >= threshold. A passing group credits all its spans; if it fails,
-        only the best individual span can earn credit.
+        IoU >= threshold. Coverage is the higher of the combined IoU and the
+        best individual IoU, and only the winning selection is credited: the
+        whole group, or just the best span when it scores strictly higher
+        alone. Covered -> true positive (recall hit), otherwise false negative.
 
         Precision side (per prediction): each prediction span enters
         num_predicted exactly once, no matter how many annotations it
@@ -765,10 +767,10 @@ class SpanEvaluator(BaseEvaluator):
                 if same_type_spans
                 else 0.0
             )
-            if len(same_type_spans) > 1 and iou < self.iou_threshold:
+            if len(same_type_spans) > 1:
                 pairwise_ious = iou_by_type[ann_type]
                 best_iou = max(pairwise_ious)
-                if best_iou >= self.iou_threshold:
+                if best_iou > iou:
                     same_type_spans = [same_type_spans[pairwise_ious.index(best_iou)]]
                     iou = best_iou
 

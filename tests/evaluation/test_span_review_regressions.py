@@ -309,18 +309,7 @@ def _fragmented_df(tokens, gold_label, fragment_ids, start_indices=None):
     return df
 
 
-@pytest.mark.parametrize(
-    ("char_based", "threshold", "suffix", "expected_fp"),
-    [
-        (True, 0.9, ["Smith"], 1),
-        (True, 0.9, ["Li"], 0),
-        (False, 0.75, ["Smith", "Jr"], 1),
-    ],
-    ids=["brushing-neighbour", "both-pass", "token-exact-threshold"],
-)
-def test_credit_best_individual_only_when_combined_match_fails(
-    char_based, threshold, suffix, expected_fp
-):
+def _name_with_suffix_df(suffix):
     raw = make_df(
         ["Alexander", "Christopher", "Montgomery", "J", *suffix],
         ["NAME"] * 4 + ["O"] * len(suffix),
@@ -328,7 +317,28 @@ def test_credit_best_individual_only_when_combined_match_fails(
     )
     mapper = CanonicalMapper()
     mapper.analyze(raw)
-    mapped = mapper.get_mapped_results_dataframe()
+    return mapper.get_mapped_results_dataframe()
+
+
+@pytest.mark.parametrize(
+    ("char_based", "threshold", "suffix", "expected_fp"),
+    [
+        (True, 0.9, ["Smith"], 1),
+        (True, 0.9, ["Li"], 1),
+        (False, 0.75, ["Smith", "Jr"], 1),
+        (True, 0.9, [], 0),
+    ],
+    ids=[
+        "group-fails",
+        "group-passes-but-single-is-higher",
+        "token-exact-threshold",
+        "group-is-higher",
+    ],
+)
+def test_credit_only_the_higher_of_group_and_best_individual(
+    char_based, threshold, suffix, expected_fp
+):
+    mapped = _name_with_suffix_df(suffix)
     evaluator = SpanEvaluator(char_based=char_based, iou_threshold=threshold)
     for level in ("binary", "branch", "detailed"):
         df = mapped.get_level(level)
@@ -344,6 +354,18 @@ def test_credit_best_individual_only_when_combined_match_fails(
         assert [(e.error_type, e.full_text) for e in result.model_errors] == [
             (ErrorType.FP, " ".join(["J", *suffix]))
         ] * expected_fp
+
+
+def test_fn_cites_best_individual_when_it_beats_failing_group():
+    df = _name_with_suffix_df(["Smith"]).get_level("detailed")
+    result = SpanEvaluator(char_based=True, iou_threshold=0.95).calculate_score_on_df(
+        df
+    )
+    metrics = result.per_type[df["annotation"].iloc[0]]
+    assert (metrics.true_positives, metrics.false_negatives) == (0, 1)
+    assert metrics.false_positives == metrics.num_predicted == 2
+    [fn] = [e for e in result.model_errors if e.error_type == ErrorType.FN]
+    assert "iou=0.94" in fn.explanation
 
 
 @pytest.mark.parametrize(
