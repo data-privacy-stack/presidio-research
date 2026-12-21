@@ -780,12 +780,12 @@ class SpanEvaluator(BaseEvaluator):
             # wrong type (rather than "O") in the confusion matrix.
             wrong_type_hits: list[tuple[str, list[Span], float]] = []
             if per_type:
-                for other_type, other_spans in spans_by_type.items():
+                for other_type, type_spans in spans_by_type.items():
                     if other_type == ann_type:
                         continue
                     other_spans, other_iou = self._group_coverage(
                         ann_span,
-                        other_spans,
+                        type_spans,
                         iou_by_type[other_type],
                         skip_word_positions.get(other_type, frozenset()),
                     )
