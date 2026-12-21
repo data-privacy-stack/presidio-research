@@ -2,9 +2,14 @@
 
 The third evaluation level, next to :class:`TokenEvaluator` (per token)
 and :class:`SpanEvaluator` (per span): predictions and annotations are
-compared per character. A character counts as covered when it falls
-inside a token labelled with an entity type; the token's character
-range is ``start_indices[i] .. start_indices[i] + len(token)``.
+compared per character, using the exact character offsets of the gold and
+predicted spans (the ``annotation_start``/``annotation_end`` and
+``prediction_start``/``prediction_end`` columns ``predict_dataset``
+carries in the results DataFrame). A prediction covering part of a token
+covers only those characters: predicting ``example.com`` for the gold
+``john.smith@example.com`` covers 11 of 22 characters, so the local part
+counts as leaked. Whitespace inside a span counts as part of the span;
+characters outside every span are not counted.
 
 Binary (PII vs ``"O"``) character recall and precision are the
 coverage questions an anonymization pipeline asks:
@@ -31,6 +36,14 @@ from typing import Literal
 
 import pandas as pd
 
+from presidio_evaluator.entity_mapping.data_objects import (
+    ANNOTATION_END,
+    ANNOTATION_SPAN_ID,
+    ANNOTATION_START,
+    PREDICTION_END,
+    PREDICTION_SPAN_ID,
+    PREDICTION_START,
+)
 from presidio_evaluator.evaluation import (
     BaseEvaluator,
     DeprecationError,
@@ -40,8 +53,27 @@ from presidio_evaluator.evaluation import (
 )
 from presidio_evaluator.evaluation.evaluation_result import PIIEvaluationMetrics
 from presidio_evaluator.models import BaseModel
+from presidio_evaluator.span_to_tag import split_scheme_prefix
 
-REQUIRED_COLUMNS = ("sentence_id", "token", "annotation", "prediction", "start_indices")
+REQUIRED_COLUMNS = (
+    "sentence_id",
+    "token",
+    "annotation",
+    "prediction",
+    "start_indices",
+    ANNOTATION_START,
+    ANNOTATION_END,
+    PREDICTION_START,
+    PREDICTION_END,
+)
+
+# Label column -> (span-id column, start column, end column). The span-id
+# column is optional; offsets are not, since without them coverage would
+# silently fall back to whole labelled tokens.
+_SIDES = {
+    "annotation": (ANNOTATION_SPAN_ID, ANNOTATION_START, ANNOTATION_END),
+    "prediction": (PREDICTION_SPAN_ID, PREDICTION_START, PREDICTION_END),
+}
 
 
 class CharacterEvaluator(BaseEvaluator):
@@ -50,8 +82,13 @@ class CharacterEvaluator(BaseEvaluator):
     Same interface as :class:`TokenEvaluator` and :class:`SpanEvaluator`:
     build a results DataFrame with ``model.predict_dataset()`` (and
     optionally ``CanonicalMapper``), then call
-    :meth:`calculate_score_on_df`. No span reconstruction is needed, so
-    the span-id columns are not required.
+    :meth:`calculate_score_on_df`. Coverage is computed from the span
+    character offsets in the DataFrame, so partial-token predictions
+    score partial coverage.
+
+    There are no ``generic_entities``/``skip_words`` parameters: types are
+    compared exactly and every character of a span counts, so neither
+    setting could change a score here.
     """
 
     def __init__(
@@ -59,29 +96,20 @@ class CharacterEvaluator(BaseEvaluator):
         verbose: bool = False,
         model: BaseModel | None = None,
         entities_to_keep: list[str] | None = None,
-        generic_entities: list[str] | None = None,
-        skip_words: list | None = None,
     ) -> None:
         """
         Initialize the CharacterEvaluator.
 
         :param model: Deprecated, must be None (see BaseEvaluator).
         :param verbose: Whether to print debug information.
-        :param entities_to_keep: Entity types to score; characters of
-            any other type count as ``"O"`` on both sides.
-        :param generic_entities: Accepted for interface parity with the
-            other evaluators; character counting compares types exactly,
-            so it has no effect here.
-        :param skip_words: Accepted for interface parity; every
-            character of a labelled token counts, so it has no effect
-            here. Pass ``[]`` to silence the default-skip-words warning.
+        :param entities_to_keep: Entity types to score; spans of any
+            other type are ignored on both sides.
         """
         super().__init__(
             model=model,
             verbose=verbose,
             entities_to_keep=entities_to_keep,
-            generic_entities=generic_entities,
-            skip_words=skip_words,
+            skip_words=[],
         )
 
     def calculate_score(
@@ -102,16 +130,16 @@ class CharacterEvaluator(BaseEvaluator):
         beta: float = 2,
         level: Literal["entity", "pii", "both"] = "both",
         evaluation_result: EvaluationResult | None = None,
-        allow_generic_entities: bool = True,
-        **kwargs,
     ) -> EvaluationResult:
         """Score a results DataFrame per character.
 
-        :param results_df: DataFrame with columns ``sentence_id``,
-            ``token``, ``annotation``, ``prediction`` and
-            ``start_indices``, as produced by ``model.predict_dataset()``
-            and optionally processed by
-            ``CanonicalMapper.get_mapped_results_dataframe()``.
+        :param results_df: DataFrame as produced by
+            ``model.predict_dataset()`` and optionally processed by
+            ``CanonicalMapper.get_mapped_results_dataframe()``, carrying
+            the span offset columns ``annotation_start``/
+            ``annotation_end``/``prediction_start``/``prediction_end``
+            (exact ``[start, end)`` character offsets of the span
+            segment labelling each token, None for ``O`` tokens).
         :param beta: F-beta parameter (default 2).
         :param level: ``"entity"`` for per-type metrics only, ``"pii"``
             for binary PII-vs-``"O"`` metrics only, ``"both"`` (default)
@@ -120,21 +148,23 @@ class CharacterEvaluator(BaseEvaluator):
             accumulate into. Character counts are added to its counters;
             the precision/recall fields are recomputed from the totals
             for the levels requested.
-        :param allow_generic_entities: Accepted for signature
-            compatibility with the other evaluators; no effect here.
         :return: EvaluationResult with character-level metrics. Binary
             leakage is ``1 - pii_recall`` and binary excess is
             ``1 - pii_precision``. Precision/recall are NaN when their
             denominator (predicted/annotated characters) is zero, as in
-            the other evaluators.
-        :raises ValueError: If a required column is missing.
+            the other evaluators. ``model_errors`` are token-level, for
+            the plotting/error-analysis code.
+        :raises ValueError: If a required column is missing, or a
+            labelled token carries no span offsets.
         """
         missing = [c for c in REQUIRED_COLUMNS if c not in results_df.columns]
         if missing:
             raise ValueError(
-                f"results_df is missing columns {missing}. Build it with "
-                "model.predict_dataset(), or pass it through "
-                "CanonicalMapper.get_mapped_results_dataframe()."
+                f"results_df is missing columns {missing}. Character "
+                "evaluation needs the span character offsets "
+                "model.predict_dataset() writes; rebuild the DataFrame "
+                "with it (CanonicalMapper passes the offset columns "
+                "through every level)."
             )
 
         if evaluation_result is None:
@@ -158,34 +188,91 @@ class CharacterEvaluator(BaseEvaluator):
         return evaluation_result
 
     def _label(self, label: str) -> str:
-        if label == "O":
+        _, entity_type = split_scheme_prefix(str(label))
+        if entity_type == "O":
             return "O"
-        if self.entities_to_keep and label not in self.entities_to_keep:
+        if self.entities_to_keep and entity_type not in self.entities_to_keep:
             return "O"
-        return label
+        return entity_type
+
+    def _segments(
+        self, sentence_df: pd.DataFrame, side: str
+    ) -> list[tuple[int, int, str]]:
+        """Deduplicated ``(start, end, label)`` span segments of one side.
+
+        The offset columns repeat a segment on every token row it labels,
+        so rows are deduplicated by span id + offsets + label (by offsets
+        + label when the span-id column is absent). Rows whose label is
+        ``"O"`` — including types suppressed by the mapper or filtered by
+        ``entities_to_keep`` — contribute no segment.
+        """
+        id_column, start_column, end_column = _SIDES[side]
+        span_ids = (
+            sentence_df[id_column]
+            if id_column in sentence_df.columns
+            else [None] * len(sentence_df)
+        )
+        segments: dict[tuple, tuple[int, int, str]] = {}
+        rows = zip(
+            sentence_df[side],
+            span_ids,
+            sentence_df[start_column],
+            sentence_df[end_column],
+            strict=True,
+        )
+        for raw_label, span_id, raw_start, raw_end in rows:
+            label = self._label(raw_label)
+            if label == "O":
+                continue
+            start = self._offset(raw_start, side, start_column)
+            end = self._offset(raw_end, side, end_column)
+            if end <= start:
+                raise ValueError(
+                    f"{side} span offsets [{start}, {end}) are empty or "
+                    "reversed; offsets must be [start, end) character "
+                    "positions as written by model.predict_dataset()."
+                )
+            key_id = (
+                None
+                if span_id is not None
+                and not isinstance(span_id, str)
+                and pd.isna(span_id)
+                else span_id
+            )
+            key = (key_id, start, end, label)
+            segments.setdefault(key, (start, end, label))
+        return list(segments.values())
+
+    @staticmethod
+    def _offset(value, side: str, column: str) -> int:
+        if value is None or (not isinstance(value, str) and pd.isna(value)):
+            raise ValueError(
+                f"A token labelled {side} carries no {column} offset. "
+                "Character evaluation counts exact span coverage, so "
+                "every labelled token needs its span offsets; rebuild "
+                "the DataFrame with model.predict_dataset()."
+            )
+        offset = int(value)
+        if offset != value:
+            raise ValueError(f"{column} offset {value!r} is not an integer position.")
+        return offset
 
     def _count_sentence(self, sentence_df: pd.DataFrame) -> Counter:
         """Count characters by (annotation, prediction) for one sentence.
 
-        Characters are keyed by position, so overlapping tokens cannot
-        double-count a character. Whitespace between tokens belongs to
-        no token and is not counted.
+        Characters are keyed by position, so overlapping spans cannot
+        double-count a character. Only characters inside a gold or
+        predicted span are counted; whitespace inside a span counts,
+        whitespace outside every span does not.
         """
         annotation_by_char: dict[int, str] = {}
+        for start, end, label in self._segments(sentence_df, "annotation"):
+            for position in range(start, end):
+                annotation_by_char[position] = label
         prediction_by_char: dict[int, str] = {}
-        rows = zip(
-            sentence_df["token"],
-            sentence_df["start_indices"],
-            sentence_df["annotation"],
-            sentence_df["prediction"],
-            strict=True,
-        )
-        for token, start, raw_annotation, raw_prediction in rows:
-            annotation = self._label(raw_annotation)
-            prediction = self._label(raw_prediction)
-            for position in range(start, start + len(token)):
-                annotation_by_char[position] = annotation
-                prediction_by_char[position] = prediction
+        for start, end, label in self._segments(sentence_df, "prediction"):
+            for position in range(start, end):
+                prediction_by_char[position] = label
         counts: Counter = Counter()
         for position in annotation_by_char.keys() | prediction_by_char.keys():
             counts[

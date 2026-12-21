@@ -4,6 +4,7 @@
 
 ### Features
 
+- **`CharacterEvaluator`** — a third evaluation level next to token and span evaluation: predictions and annotations compared per character from the exact span offsets, so a prediction covering part of a token scores partial coverage (predicting `example.com` for `john.smith@example.com` covers 11 of 22 characters). Binary character recall/precision give leakage (`1 - pii_recall`, gold PII characters left uncovered) and excess (`1 - pii_precision`, predicted characters outside gold PII); per-type precision/recall use the same counting. `predict_dataset()` now also writes `annotation_start`/`annotation_end`/`prediction_start`/`prediction_end` offset columns (the overlap-resolved span segment labelling each token, `None` for `O`), which `CanonicalMapper` passes through every level; `CharacterEvaluator` raises if they are missing instead of falling back to whole-token coverage. It takes no `generic_entities`/`skip_words` parameters, since neither could change a character score. Notebook 4 reports leakage/excess next to the token and span scores. See [Character Evaluation](docs/character_evaluation.md).
 - **`Span.score`** — optional model confidence on a span, used to resolve overlapping predictions when spans are flattened to tags.
 - **`tags_to_span_ids()`** — derives span ids from tags when the source spans are not available.
 - **`span_to_tag()`** accepts plain string tokens with `start_indices`, not only a spaCy `Doc`.
@@ -11,8 +12,42 @@
 
 ### Behavior Changes
 
-- **Spans are built from the original entity boundaries** — `predict_dataset()` adds `annotation_span_id` and `prediction_span_id` columns, and `SpanEvaluator` builds spans from them instead of from runs of identical labels. Spans are therefore the same at every mapping level. `SpanEvaluator` raises if the columns are missing; `CanonicalMapper` adds them for DataFrames that lack them. Skip words no longer join separate spans, and `predict_dataset()` writes IO labels to `prediction` for every model. Known effect until the matcher work in #185: gold annotated more finely than the prediction (first and last name against one full-name prediction) is scored as missed, because each prediction is matched to a single gold span.
+- **Spans are built from the original entity boundaries** — `predict_dataset()` adds `annotation_span_id` and `prediction_span_id` columns, and `SpanEvaluator` builds spans from them instead of from runs of identical labels. Spans are therefore the same at every mapping level. `SpanEvaluator` raises if the columns are missing; `CanonicalMapper` adds them for DataFrames that lack them. Skip words no longer join separate spans, and `predict_dataset()` writes IO labels to `prediction` for every model. Known limitation: gold annotated more finely than the prediction (first and last name against one full-name prediction) is scored as missed, because each prediction is assigned to a single gold span.
 - **Predictions are projected to the deepest annotated ancestor during canonical mapping** — the gold vocabulary decides the granularity, per prediction. A `NAME` prediction is mapped to `PERSON` when the dataset annotates `PERSON`, and `DATE` is mapped to `DATE_TIME` when the dataset annotates `DATE_TIME`. A prediction with no annotated ancestor is left unchanged, so a coarser prediction is never pushed down onto a finer gold label and siblings are never conflated. Datasets that annotate several depths on one branch (e.g. `PERSON` and `TITLE` in `data/synth_dataset_v2.json`) need no mapping decision: `TITLE` predictions stay `TITLE` while `NAME` predictions become `PERSON`, so every annotated depth keeps its own metrics. Mixed annotation depths are reported as an INFO issue. Low-IoU errors are attributed to the projected scoring label.
+- Two-sided (asymmetric) span counting in `SpanEvaluator`: recall is now counted
+  per annotation and precision per prediction span. Every annotation gets one
+  verdict (`TP + FN == num_annotated`), and every prediction enters
+  `num_predicted` once, as either credited or FP. Each overlapping prediction is
+  assigned to exactly one annotation before scoring; a wide span covering two
+  annotations can yield at most one TP, leaving the other annotation as an FN
+  if it has no other assigned predictions.
+  Precision is `(num_predicted - false_positives) / num_predicted`;
+  `true_positives` counts covered annotations, so several fragments jointly
+  matching one annotation yield one recall hit but multiple credited predictions.
+  Thus `true_positives / num_predicted` is not a valid general precision formula.
+  A same-type group failing combined IoU counts one FP per span; a wide span
+  missing several annotations counts only one FP. A span matching one annotation
+  and brushing another incurs an FN for the latter, not an extra FP.
+  This fixes annotations counted as both FN and TP and prediction totals that
+  drifted from the actual number of spans.
+- **Single-span coverage uses exact pairwise IoU** — when exactly one prediction overlaps an annotation, coverage is measured with the exact pairwise `Span.iou`; the combined-IoU path (which slightly inflates values at span boundaries) is reserved for genuine multi-span coverage. Borderline single-span matches at a threshold boundary may flip compared to previous releases (e.g. IoU 0.4706 previously computed as 0.50 no longer passes τ=0.5).
+- Annotation-centric confusion matrix: every annotation is recorded in one cell:
+  `(type, type)` when covered, `(type, predicted type)` when a different type
+  covers it at IoU >= threshold, `(type, "O")` otherwise. Row totals equal
+  `num_annotated`. When several assigned types reach the threshold on one
+  annotation, its own type claims the cell, else the wrong type with highest
+  IoU; other types are false positives in the `"O"` row.
+  The `"O"` row holds only predictions represented by no annotation cell.
+  Exclusive assignment prevents one prediction from claiming multiple
+  annotation cells; a wrong-type prediction spanning two annotations produces
+  one wrong-type cell and one `(type, "O")` cell when the latter has no other
+  assigned predictions. Multiple fragments can still share one annotation cell.
+  Confusion-matrix cells and `ModelError` records are written only by the per-type
+  pass; the global PII pass updates only `pii_*` counters.
+  Thus `calculate_score_on_df(level="both")`, also used by
+  `calculate_hierarchical_scores`, no longer duplicates false-positive errors or
+  adds an `("O", "PII")` cell to per-type results.
+  See [Span Evaluation](docs/span_evaluation.md).
 
 ### Bug Fixes
 
@@ -21,6 +56,7 @@
 - **Rejected alias additions leave the hierarchy untouched** — ownership validation now precedes creation of branch alias lists. Rejected calls neither mutate the tree nor rebuild it. The redundant post-write guard, rollback, and warning-suppression flag have been removed; static shadow warnings run at construction.
 - **Equivalent normalized aliases are not stored twice on a target** — case, underscore, and dash variations no longer create duplicate alias entries.
 - **Predictions overlapping multiple gold spans are no longer counted repeatedly** — span evaluation assigns each prediction to one gold span before scoring, preferring a qualifying same-type match and then greatest IoU, with deterministic ties. One broad prediction over a name and age can no longer produce two predicted counts or duplicate TPs/FPs. Existing same-type fragment aggregation within one gold span is preserved.
+- **Combined character IoU no longer has an off-by-one** — when several same-type predictions covered one gold span, the gold range counted one extra character, and every fragment after the first got one free character, even when tokens between the fragments were missed. Splitting a name into neighbouring fragments (`Li` + `Na`, `New` + `York`) now scores the same as predicting the whole name. The gap between fragments is credited only when they cover neighbouring tokens, so a missed token is not covered. A fragment made only of skip words (`Bank` + `of` + `America` returned separately) keeps its neighbours adjacent. A skip word the model did not predict still counts as missed.
 - **Hyphenated entity names are no longer split as tag prefixes** — a tag-based model predicting `LOCATION-OTHER` produced a span of type `OTHER`, and adjacent `LOCATION-OTHER` and `ORG-OTHER` tokens shared one span. Only single-letter scheme prefixes (`B-`, `I-`, ...) are now stripped.
 - **Adjacent entities no longer merge at coarse levels** — at the binary level every label is `PII`, so a name, an age and an email next to each other became one span. Each level was scored against a different number of gold entities (25, 27 and 29 on a 20-sample ai4privacy set, against 29 in the data). Fixed by building spans from the original entity boundaries (see Behavior Changes).
 - **`LICENSE` is no longer defined twice in the entity hierarchy** — it was both a leaf under `EMPLOYMENT` and an alias of `GOVERNMENT_ID` > `PROFESSIONAL_LICENSE`, so `canonicalize("LICENSE")` returned `PROFESSIONAL_LICENSE` while `to_branch("LICENSE")` returned `EMPLOYMENT`. The `EMPLOYMENT` leaf is removed: `LICENSE` now resolves to `PROFESSIONAL_LICENSE` under `GOVERNMENT_ID` in every lookup, and `add_alias("LICENSE", ...)` targets `PROFESSIONAL_LICENSE`. Datasets annotated with a `LICENSE` label now evaluate against the `GOVERNMENT_ID` branch.
