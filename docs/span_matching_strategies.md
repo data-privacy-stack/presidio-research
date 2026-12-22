@@ -110,8 +110,17 @@ When an annotation has multiple assigned prediction spans:
 ### 1. Multiple Spans of Same Type
 
 Spans of the same type are combined, and their collective IoU is calculated.
-The combined IoU decides the annotation's verdict; the spans themselves are
-counted individually in `num_predicted`:
+The annotation is scored with the higher of the combined IoU and the best
+individual IoU, and only that selection receives credit: all spans when the
+combined IoU is at least as high, otherwise only the best individual span.
+The evaluator does not try other subsets. Each span counts once in
+`num_predicted`, and each uncredited span is a false positive.
+
+For example, at a character IoU threshold of 0.9, `Alexander Christopher Montgomery`
+scores 0.941 against `Alexander Christopher Montgomery J`. Adding `J Smith`
+lowers the combined score to 0.850, and adding `J Li` lowers it to 0.919. In
+both cases the first span earns the match and the other span counts as one FP,
+even though the `J Li` group would pass on its own.
 
 - **Example**:
     - Text: "New York Mets"
@@ -125,7 +134,10 @@ counted individually in `num_predicted`:
 
 ### 2. Multiple Spans of Different Types
 
-Each entity type is evaluated separately against the annotation:
+Each entity type is evaluated separately against the annotation. A wrong type
+is scored the same way as the annotation's own type (the higher of its combined
+and best individual IoU); if it reaches the threshold, only its winning
+selection fills the wrong-type cell and its other spans fall to the `"O"` row:
 
 - **Example**:
     - Text: "John Smith Johnson"
@@ -171,5 +183,5 @@ one `(PERSON, "O")` cell, not two wrong-type cells.
 - **Annotation**: [ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS]
 - **Prediction**: [ADDRESS, ADDRESS, ADDRESS, LOCATION, LOCATION, LOCATION, ADDRESS]
 - **Result**:
-    - If the combined IoU for ADDRESS is above threshold, it counts as TP, else FN
+    - ADDRESS is a TP if the higher of the combined and best individual IoU meets the threshold, otherwise an FN
     - LOCATION is counted as a FP

@@ -24,7 +24,10 @@
   `true_positives` counts covered annotations, so several fragments jointly
   matching one annotation yield one recall hit but multiple credited predictions.
   Thus `true_positives / num_predicted` is not a valid general precision formula.
-  A same-type group failing combined IoU counts one FP per span; a wide span
+  If an annotation has several same-type spans, `SpanEvaluator` scores the
+  higher of their combined IoU and the best individual IoU, and credits only
+  that selection (#220): the whole group, or just the best span when it scores
+  strictly higher alone. Each uncredited span counts as one FP; a wide span
   missing several annotations counts only one FP. A span matching one annotation
   and brushing another incurs an FN for the latter, not an extra FP.
   This fixes annotations counted as both FN and TP and prediction totals that
@@ -41,6 +44,11 @@
   annotation cells; a wrong-type prediction spanning two annotations produces
   one wrong-type cell and one `(type, "O")` cell when the latter has no other
   assigned predictions. Multiple fragments can still share one annotation cell.
+  A wrong type is scored like the same type, with the higher of its combined
+  and best individual IoU; only the winning selection fills the wrong-type cell,
+  and its other spans fall to the `"O"` row. A false negative with no same-type
+  prediction cites that same strongest wrong type in its `ModelError`
+  explanation, rather than the first overlapping span.
   Confusion-matrix cells and `ModelError` records are written only by the per-type
   pass; the global PII pass updates only `pii_*` counters.
   Thus `calculate_score_on_df(level="both")`, also used by

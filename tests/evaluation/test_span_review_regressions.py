@@ -309,6 +309,124 @@ def _fragmented_df(tokens, gold_label, fragment_ids, start_indices=None):
     return df
 
 
+def _name_with_suffix_df(suffix):
+    raw = make_df(
+        ["Alexander", "Christopher", "Montgomery", "J", *suffix],
+        ["NAME"] * 4 + ["O"] * len(suffix),
+        ["FIRSTNAME"] * 3 + ["LASTNAME"] * (1 + len(suffix)),
+    )
+    mapper = CanonicalMapper()
+    mapper.analyze(raw)
+    return mapper.get_mapped_results_dataframe()
+
+
+@pytest.mark.parametrize(
+    ("char_based", "threshold", "suffix", "expected_fp"),
+    [
+        (True, 0.9, ["Smith"], 1),
+        (True, 0.9, ["Li"], 1),
+        (False, 0.75, ["Smith", "Jr"], 1),
+        (True, 0.9, [], 0),
+    ],
+    ids=[
+        "group-fails",
+        "group-passes-but-single-is-higher",
+        "token-exact-threshold",
+        "group-is-higher",
+    ],
+)
+def test_credit_only_the_higher_of_group_and_best_individual(
+    char_based, threshold, suffix, expected_fp
+):
+    mapped = _name_with_suffix_df(suffix)
+    evaluator = SpanEvaluator(char_based=char_based, iou_threshold=threshold)
+    for level in ("binary", "branch", "detailed"):
+        df = mapped.get_level(level)
+        result = evaluator.calculate_score_on_df(df, level="both")
+        label = df["annotation"].iloc[0]
+        metrics = result.per_type[label]
+        assert metrics.num_predicted == result.pii_predicted == 2
+        assert metrics.true_positives == result.pii_true_positives == 1
+        assert metrics.false_negatives == result.pii_false_negatives == 0
+        assert metrics.false_positives == result.pii_false_positives == expected_fp
+        assert result.results[(label, label)] == 1
+        assert result.results.get(("O", label), 0) == expected_fp
+        assert [(e.error_type, e.full_text) for e in result.model_errors] == [
+            (ErrorType.FP, " ".join(["J", *suffix]))
+        ] * expected_fp
+
+
+def test_fn_cites_best_individual_when_it_beats_failing_group():
+    df = _name_with_suffix_df(["Smith"]).get_level("detailed")
+    result = SpanEvaluator(char_based=True, iou_threshold=0.95).calculate_score_on_df(
+        df
+    )
+    metrics = result.per_type[df["annotation"].iloc[0]]
+    assert (metrics.true_positives, metrics.false_negatives) == (0, 1)
+    assert metrics.false_positives == metrics.num_predicted == 2
+    [fn] = [e for e in result.model_errors if e.error_type == ErrorType.FN]
+    assert "iou=0.94" in fn.explanation
+
+
+def test_credit_second_span_when_it_beats_group_and_first():
+    df = make_df(
+        ["Today", "we", "met", "Mr", "John", "Smith"],
+        ["O", "O", "O", "NAME", "NAME", "NAME"],
+        ["NAME"] * 6,
+    )
+    df[PREDICTION_SPAN_ID] = [0, 0, 0, 0, 1, 1]
+    result = SpanEvaluator(
+        char_based=False, iou_threshold=0.65, skip_words=[]
+    ).calculate_score_on_df(df, level="both")
+    m = result.per_type["NAME"]
+    assert (m.num_predicted, m.true_positives, m.false_negatives) == (2, 1, 0)
+    assert m.false_positives == 1
+    assert [(e.error_type, e.full_text) for e in result.model_errors] == [
+        (ErrorType.FP, "Today we met Mr")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected_o_cell", "expected_iou"),
+    [(["Smith"], 1, "0.94"), (["Li"], 1, "0.94"), ([], 0, "1.00")],
+    ids=["group-fails", "group-passes-but-single-is-higher", "group-is-higher"],
+)
+def test_wrong_type_scored_with_higher_of_group_and_best_individual(
+    suffix, expected_o_cell, expected_iou
+):
+    tokens = ["Alexander", "Christopher", "Montgomery", "J", *suffix]
+    df = make_df(tokens, ["NAME"] * 4 + ["O"] * len(suffix), ["LOCATION"] * len(tokens))
+    df[PREDICTION_SPAN_ID] = [0, 0, 0] + [1] * (1 + len(suffix))
+    result = SpanEvaluator(
+        char_based=True, iou_threshold=0.9, skip_words=[]
+    ).calculate_score_on_df(df, level="entity")
+
+    assert result.results[("NAME", "LOCATION")] == 1
+    assert result.results.get(("NAME", "O"), 0) == 0
+    assert result.results.get(("O", "LOCATION"), 0) == expected_o_cell
+    assert result.per_type["LOCATION"].false_positives == 2
+    [wrong] = [e for e in result.model_errors if e.error_type == ErrorType.WrongEntity]
+    assert f"iou={expected_iou}" in wrong.explanation
+
+
+@pytest.mark.parametrize(
+    ("threshold", "expected_wrong"), [(0.65, 1), (0.7, 0)], ids=["hit", "no-hit"]
+)
+def test_fn_cites_strongest_wrong_type_not_first_overlap(threshold, expected_wrong):
+    tokens = ["Today", "we", "met", "Mr", "John", "Smith"]
+    df = make_df(tokens, ["O"] * 3 + ["NAME"] * 3, ["LOCATION"] * len(tokens))
+    df[PREDICTION_SPAN_ID] = [0, 0, 0, 0, 1, 1]
+    result = SpanEvaluator(
+        char_based=False, iou_threshold=threshold, skip_words=[]
+    ).calculate_score_on_df(df, level="entity")
+
+    [fn] = [e for e in result.model_errors if e.error_type == ErrorType.FN]
+    assert "iou with LOCATION=0.67" in fn.explanation
+    wrong = [e for e in result.model_errors if e.error_type == ErrorType.WrongEntity]
+    assert len(wrong) == expected_wrong
+    assert all("iou=0.67" in e.explanation for e in wrong)
+
+
 @pytest.mark.parametrize(
     ("tokens", "fragment_ids", "start_indices"),
     [

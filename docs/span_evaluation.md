@@ -80,8 +80,8 @@ The matching process follows these steps:
    the same type, then earliest annotation start, earliest end, and entity type,
    independently of input order
 2. For each annotation, group only its assigned predictions by entity type
-3. Calculate pairwise IoU for a single prediction or combined IoU for several
-   predictions of one type
+3. Calculate pairwise IoU for a single prediction, or for several predictions
+   of one type the higher of their combined IoU and the best individual IoU
 4. Determine match status based on IoU threshold and entity type
 
 > For a detailed breakdown of different matching scenarios and examples, see
@@ -121,7 +121,10 @@ The confusion matrix (`EvaluationResult.results`) is annotation-centric:
   `num_annotated` per type. When several types reach the threshold on the same
   annotation (possible at thresholds of 0.5 or below), the annotation's own
   type claims the cell; otherwise the wrong type with the highest IoU does.
-  Spans of the other types are false positives in the `"O"` row.
+  Spans of the other types are false positives in the `"O"` row. A wrong type
+  is scored like the annotation's own type (the higher of its combined and best
+  individual IoU), and only its winning selection is represented by the
+  wrong-type cell.
 - The `"O"` row holds prediction spans that appear in no annotation cell: false
   positives that overlap nothing, or overlap an annotation below the threshold.
   A prediction already represented by a `(type, predicted type)` cell is not
@@ -141,8 +144,8 @@ so `calculate_score_on_df(level="both")` records each error once.
 1. Assign each overlapping prediction to one annotation using the matching
    preference and tie-breaking rules above
 2. For each annotation, group only its assigned predictions by entity type
-3. Calculate the same-type coverage (pairwise IoU for a single span, combined
-   IoU for several)
+3. Calculate the same-type coverage (pairwise IoU for a single span; for
+   several, the higher of the combined IoU and the best individual IoU)
 4. Determine match status based on IoU and entity type
 5. Count each prediction span once: credited if it participated in a
    successful match, otherwise a false positive
@@ -154,6 +157,7 @@ See more info on the [Span Matching Strategies](span_matching_strategies.md) doc
 - Every annotation is counted once in `num_annotated` and receives one verdict
   (TP or FN), regardless of how many predictions or types intersect with it
 - Every prediction span is counted once in `num_predicted` — a span is not
-  re-counted per annotation it overlaps, and grouped spans that jointly fail
-  count one FP each
+  re-counted per annotation it overlaps. Only the higher-scoring selection
+  is credited: the whole group, or just the best individual span. Each
+  uncredited span counts as one FP
 - Different entity types are counted separately
