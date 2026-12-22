@@ -778,7 +778,7 @@ class SpanEvaluator(BaseEvaluator):
             # Wrong-entity analysis: another type covering this annotation at
             # IoU >= threshold. Collected first so the FN branch can put the
             # wrong type (rather than "O") in the confusion matrix.
-            wrong_type_hits: list[tuple[str, list[Span], float]] = []
+            wrong_type_coverage: list[tuple[str, list[Span], float]] = []
             if per_type:
                 for other_type, type_spans in spans_by_type.items():
                     if other_type == ann_type:
@@ -789,8 +789,10 @@ class SpanEvaluator(BaseEvaluator):
                         iou_by_type[other_type],
                         skip_word_positions.get(other_type, frozenset()),
                     )
-                    if other_iou >= self.iou_threshold:
-                        wrong_type_hits.append((other_type, other_spans, other_iou))
+                    wrong_type_coverage.append((other_type, other_spans, other_iou))
+            wrong_type_hits = [
+                hit for hit in wrong_type_coverage if hit[2] >= self.iou_threshold
+            ]
 
             if same_type_spans and iou >= self.iou_threshold:
                 if per_type:
@@ -815,11 +817,15 @@ class SpanEvaluator(BaseEvaluator):
                 else:
                     evaluation_result.results[(ann_type, "O")] += 1
                 # Attach the closest evidence to the FN record: a same-type
-                # prediction below threshold, else any overlapping prediction.
+                # prediction below threshold, else the strongest wrong type,
+                # which is the wrong-entity winner when one reached threshold.
                 fn_pred = same_type_spans[0] if same_type_spans else None
                 fn_iou = iou
-                if fn_pred is None and overlapping_preds:
-                    fn_pred, fn_iou = overlapping_preds[0]
+                if fn_pred is None and wrong_type_coverage:
+                    _, fn_spans, fn_iou = min(
+                        wrong_type_coverage, key=lambda hit: (-hit[2], hit[0])
+                    )
+                    fn_pred = fn_spans[0]
                 evaluation_result.model_errors.append(
                     self._get_model_error(
                         ann_span=ann_span,

@@ -392,6 +392,24 @@ def test_wrong_type_scored_with_higher_of_group_and_best_individual(
 
 
 @pytest.mark.parametrize(
+    ("threshold", "expected_wrong"), [(0.65, 1), (0.7, 0)], ids=["hit", "no-hit"]
+)
+def test_fn_cites_strongest_wrong_type_not_first_overlap(threshold, expected_wrong):
+    tokens = ["Today", "we", "met", "Mr", "John", "Smith"]
+    df = make_df(tokens, ["O"] * 3 + ["NAME"] * 3, ["LOCATION"] * len(tokens))
+    df[PREDICTION_SPAN_ID] = [0, 0, 0, 0, 1, 1]
+    result = SpanEvaluator(
+        char_based=False, iou_threshold=threshold, skip_words=[]
+    ).calculate_score_on_df(df, level="entity")
+
+    [fn] = [e for e in result.model_errors if e.error_type == ErrorType.FN]
+    assert "iou with LOCATION=0.67" in fn.explanation
+    wrong = [e for e in result.model_errors if e.error_type == ErrorType.WrongEntity]
+    assert len(wrong) == expected_wrong
+    assert all("iou=0.67" in e.explanation for e in wrong)
+
+
+@pytest.mark.parametrize(
     ("tokens", "fragment_ids", "start_indices"),
     [
         (["I", "met", "Li", "Na", "today"], [None, None, 0, 1, None], None),

@@ -46,7 +46,9 @@
   assigned predictions. Multiple fragments can still share one annotation cell.
   A wrong type is scored like the same type, with the higher of its combined
   and best individual IoU; only the winning selection fills the wrong-type cell,
-  and its other spans fall to the `"O"` row.
+  and its other spans fall to the `"O"` row. A false negative with no same-type
+  prediction cites that same strongest wrong type in its `ModelError`
+  explanation, rather than the first overlapping span.
   Confusion-matrix cells and `ModelError` records are written only by the per-type
   pass; the global PII pass updates only `pii_*` counters.
   Thus `calculate_score_on_df(level="both")`, also used by
