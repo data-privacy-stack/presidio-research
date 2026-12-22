@@ -134,7 +134,10 @@ even though the `J Li` group would pass on its own.
 
 ### 2. Multiple Spans of Different Types
 
-Each entity type is evaluated separately against the annotation:
+Each entity type is evaluated separately against the annotation. A wrong type
+is scored the same way as the annotation's own type (the higher of its combined
+and best individual IoU); if it reaches the threshold, only its winning
+selection fills the wrong-type cell and its other spans fall to the `"O"` row:
 
 - **Example**:
     - Text: "John Smith Johnson"

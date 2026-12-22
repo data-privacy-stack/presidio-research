@@ -623,14 +623,14 @@ class SpanEvaluator(BaseEvaluator):
         """
         return (span.entity_type, span.start_position, span.end_position)
 
-    def _group_iou(
+    def _group_coverage(
         self,
         ann_span: Span,
         spans: list[Span],
         pairwise_ious: list[float],
         skip_word_positions: Collection[int] = frozenset(),
-    ) -> float:
-        """Coverage of an annotation by a group of same-type spans.
+    ) -> tuple[list[Span], float]:
+        """Best coverage of an annotation by a group of same-type spans.
 
         :param ann_span: (Span) The annotation being covered.
         :param spans: (list[Span]) The overlapping prediction spans of one type.
@@ -639,12 +639,18 @@ class SpanEvaluator(BaseEvaluator):
         :param skip_word_positions: (Collection[int]) Token positions of
             dropped skip-word-only predictions of the same type (see
             ``_calculate_combined_iou``).
-        :return: (float) Exact pairwise IoU when ``spans`` has a single span,
-            else the combined IoU of the whole group.
+        :return: (tuple[list[Span], float]) The winning selection and its IoU:
+            the whole group with its combined IoU, or only the best individual
+            span when it scores strictly higher alone. A single span is
+            returned with its exact pairwise IoU.
         """
         if len(spans) == 1:
-            return pairwise_ious[0]
-        return self._calculate_combined_iou(ann_span, spans, skip_word_positions)
+            return spans, pairwise_ious[0]
+        iou = self._calculate_combined_iou(ann_span, spans, skip_word_positions)
+        best_iou = max(pairwise_ious)
+        if best_iou > iou:
+            return [spans[pairwise_ious.index(best_iou)]], best_iou
+        return spans, iou
 
     def _assign_prediction_overlaps(
         self,
@@ -714,8 +720,11 @@ class SpanEvaluator(BaseEvaluator):
         Confusion matrix: every annotation is written to exactly one row cell.
         A same-type match claims it as ``(type, type)``; otherwise the
         strongest wrong type at IoU >= threshold claims it as
-        ``(type, wrong type)``; otherwise it is ``(type, "O")``. Prediction
-        spans represented by no annotation cell are counted in the ``"O"`` row.
+        ``(type, wrong type)``; otherwise it is ``(type, "O")``. Wrong types
+        are scored like the same type (higher of combined and best individual
+        IoU), and only the winning selection is represented by the wrong-entity
+        cell. Prediction spans represented by no annotation cell are counted in
+        the ``"O"`` row.
 
         Confusion-matrix cells (``results``) and ``ModelError`` records are
         written only when ``per_type`` is True. The global PII pass
@@ -757,39 +766,33 @@ class SpanEvaluator(BaseEvaluator):
             spans_by_type, iou_by_type = self._group_spans_by_type(overlapping_preds)
 
             same_type_spans = spans_by_type.get(ann_type, [])
-            iou = (
-                self._group_iou(
+            iou = 0.0
+            if same_type_spans:
+                same_type_spans, iou = self._group_coverage(
                     ann_span,
                     same_type_spans,
                     iou_by_type[ann_type],
                     skip_word_positions.get(ann_type, frozenset()),
                 )
-                if same_type_spans
-                else 0.0
-            )
-            if len(same_type_spans) > 1:
-                pairwise_ious = iou_by_type[ann_type]
-                best_iou = max(pairwise_ious)
-                if best_iou > iou:
-                    same_type_spans = [same_type_spans[pairwise_ious.index(best_iou)]]
-                    iou = best_iou
 
             # Wrong-entity analysis: another type covering this annotation at
             # IoU >= threshold. Collected first so the FN branch can put the
             # wrong type (rather than "O") in the confusion matrix.
-            wrong_type_hits: list[tuple[str, list[Span], float]] = []
+            wrong_type_coverage: list[tuple[str, list[Span], float]] = []
             if per_type:
-                for other_type, other_spans in spans_by_type.items():
+                for other_type, type_spans in spans_by_type.items():
                     if other_type == ann_type:
                         continue
-                    other_iou = self._group_iou(
+                    other_spans, other_iou = self._group_coverage(
                         ann_span,
-                        other_spans,
+                        type_spans,
                         iou_by_type[other_type],
                         skip_word_positions.get(other_type, frozenset()),
                     )
-                    if other_iou >= self.iou_threshold:
-                        wrong_type_hits.append((other_type, other_spans, other_iou))
+                    wrong_type_coverage.append((other_type, other_spans, other_iou))
+            wrong_type_hits = [
+                hit for hit in wrong_type_coverage if hit[2] >= self.iou_threshold
+            ]
 
             if same_type_spans and iou >= self.iou_threshold:
                 if per_type:
@@ -814,11 +817,15 @@ class SpanEvaluator(BaseEvaluator):
                 else:
                     evaluation_result.results[(ann_type, "O")] += 1
                 # Attach the closest evidence to the FN record: a same-type
-                # prediction below threshold, else any overlapping prediction.
+                # prediction below threshold, else the strongest wrong type,
+                # which is the wrong-entity winner when one reached threshold.
                 fn_pred = same_type_spans[0] if same_type_spans else None
                 fn_iou = iou
-                if fn_pred is None and overlapping_preds:
-                    fn_pred, fn_iou = overlapping_preds[0]
+                if fn_pred is None and wrong_type_coverage:
+                    _, fn_spans, fn_iou = min(
+                        wrong_type_coverage, key=lambda hit: (-hit[2], hit[0])
+                    )
+                    fn_pred = fn_spans[0]
                 evaluation_result.model_errors.append(
                     self._get_model_error(
                         ann_span=ann_span,
