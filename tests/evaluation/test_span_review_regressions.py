@@ -368,6 +368,24 @@ def test_fn_cites_best_individual_when_it_beats_failing_group():
     assert "iou=0.94" in fn.explanation
 
 
+def test_credit_second_span_when_it_beats_group_and_first():
+    df = make_df(
+        ["Today", "we", "met", "Mr", "John", "Smith"],
+        ["O", "O", "O", "NAME", "NAME", "NAME"],
+        ["NAME"] * 6,
+    )
+    df[PREDICTION_SPAN_ID] = [0, 0, 0, 0, 1, 1]
+    result = SpanEvaluator(
+        char_based=False, iou_threshold=0.65, skip_words=[]
+    ).calculate_score_on_df(df, level="both")
+    m = result.per_type["NAME"]
+    assert (m.num_predicted, m.true_positives, m.false_negatives) == (2, 1, 0)
+    assert m.false_positives == 1
+    assert [(e.error_type, e.full_text) for e in result.model_errors] == [
+        (ErrorType.FP, "Today we met Mr")
+    ]
+
+
 @pytest.mark.parametrize(
     ("tokens", "fragment_ids", "start_indices"),
     [
