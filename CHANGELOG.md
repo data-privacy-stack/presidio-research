@@ -4,6 +4,7 @@
 
 ### Features
 
+- **`CharacterEvaluator`** — a third evaluation level next to token and span evaluation: predictions and annotations compared per character from the exact span offsets, so a prediction covering part of a token scores partial coverage (predicting `example.com` for `john.smith@example.com` covers 11 of 22 characters). Binary character recall/precision give leakage (`1 - pii_recall`, gold PII characters left uncovered) and excess (`1 - pii_precision`, predicted characters outside gold PII); per-type precision/recall use the same counting. `predict_dataset()` now also writes `annotation_start`/`annotation_end`/`prediction_start`/`prediction_end` offset columns (the overlap-resolved span segment labelling each token, `None` for `O`), which `CanonicalMapper` passes through every level; `CharacterEvaluator` raises if they are missing instead of falling back to whole-token coverage. It takes no `generic_entities`/`skip_words` parameters, since neither could change a character score. Notebook 4 reports leakage/excess next to the token and span scores. See [Character Evaluation](docs/character_evaluation.md).
 - **`Span.score`** — optional model confidence on a span, used to resolve overlapping predictions when spans are flattened to tags.
 - **`tags_to_span_ids()`** — derives span ids from tags when the source spans are not available.
 - **`span_to_tag()`** accepts plain string tokens with `start_indices`, not only a spaCy `Doc`.

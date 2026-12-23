@@ -112,6 +112,52 @@ def _drop_empty_segments(text, start, end, tag, score, span_id):
     return tuple([col[i] for i in keep] for col in (start, end, tag, score, span_id))
 
 
+def resolve_span_segments(
+    text: str,
+    starts: list[int],
+    ends: list[int],
+    tags: list[str],
+    scores: list[float] | None = None,
+) -> list[tuple[int, int, str, int]]:
+    """Resolve overlaps between character spans into disjoint segments.
+
+    Returns ``(start, end, tag, span_id)`` per segment, where ``span_id`` is
+    the index of the input span the segment came from. A span split by a
+    higher-scored overlapping span yields two segments with the same id, and
+    segments covering no text (whitespace only) are dropped. This is the
+    exact coverage :func:`span_to_tag` tags tokens from, so callers that
+    need character offsets (``BaseModel.predict_dataset``) stay consistent
+    with the token labels.
+    """
+    if not scores:
+        scores = [0.5 for _ in starts]
+    # Copy: _handle_overlaps mutates its inputs.
+    starts, ends, tags, scores, span_ids = _handle_overlaps(
+        list(starts), list(ends), list(tags), list(scores), list(range(len(starts)))
+    )
+    starts, ends, tags, _scores, span_ids = _drop_empty_segments(
+        text, starts, ends, tags, scores, span_ids
+    )
+    return list(zip(starts, ends, tags, span_ids, strict=True))
+
+
+def segment_tags_token(
+    segment_start: int, segment_end: int, token_idx: int, token_len: int
+) -> bool:
+    """True when a span segment labels a token in :func:`span_to_tag`.
+
+    A token is labelled when the segment covers the token's first character,
+    or when the whole segment falls inside the token (a prediction covering
+    part of one token, e.g. the domain of an email address).
+    """
+    if segment_start <= token_idx < segment_end:
+        return True
+    return (
+        token_idx <= segment_start <= token_idx + token_len
+        and token_idx <= segment_end <= token_idx + token_len
+    )
+
+
 def span_to_tag(
     scheme: str,
     text: str,
@@ -132,17 +178,7 @@ def span_to_tag(
         ``tokens`` are plain strings rather than a spaCy Doc.
     """
 
-    if not scores:
-        # assume all scores are of equal weight
-        scores = [0.5 for start in starts]
-
-    span_ids = list(range(len(starts)))
-    starts, ends, tags, scores, span_ids = _handle_overlaps(
-        starts, ends, tags, scores, span_ids
-    )
-    starts, ends, tags, scores, span_ids = _drop_empty_segments(
-        text, starts, ends, tags, scores, span_ids
-    )
+    segments = resolve_span_segments(text, starts, ends, tags, scores)
 
     if not tokens:
         tokens = tokenize(text, token_model_version)
@@ -158,27 +194,12 @@ def span_to_tag(
     io_tags = []
     token_span_ids: list[int | None] = []
     for token_idx, token_len in offsets:
-        found = False
-        for span_index in range(0, len(starts)):
-            span_start_in_token = (
-                token_idx <= starts[span_index] <= token_idx + token_len
-            )
-            span_end_in_token = token_idx <= ends[span_index] <= token_idx + token_len
-            if (
-                starts[span_index] <= token_idx < ends[span_index]
-            ):  # token start is between start and end
-                io_tags.append(tags[span_index])
-                found = True
-            elif (
-                span_start_in_token and span_end_in_token
-            ):  # span is within token boundaries (special case)
-                io_tags.append(tags[span_index])
-                found = True
-            if found:
-                token_span_ids.append(span_ids[span_index])
+        for seg_start, seg_end, seg_tag, seg_id in segments:
+            if segment_tags_token(seg_start, seg_end, token_idx, token_len):
+                io_tags.append(seg_tag)
+                token_span_ids.append(seg_id)
                 break
-
-        if not found:
+        else:
             io_tags.append("O")
             token_span_ids.append(None)
 

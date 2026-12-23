@@ -18,6 +18,7 @@ nav:
         - Home: evaluation.md
         - Token evaluation: token_evaluation.md
         - Span evaluation: span_evaluation.md
+        - Character evaluation: character_evaluation.md
         - Span matching strategies: span_matching_strategies.md
       - Entity Mapping:
         - Entity hierarchy: entity_hierarchy.md

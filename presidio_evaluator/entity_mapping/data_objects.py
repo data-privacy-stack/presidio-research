@@ -89,6 +89,19 @@ class MappingIssue:
 ANNOTATION_SPAN_ID = "annotation_span_id"
 PREDICTION_SPAN_ID = "prediction_span_id"
 
+#: Columns carrying the exact character offsets ``[start, end)`` of the span
+#: segment covering each token (None for ``O`` tokens), repeated on every
+#: token row the segment labels. ``BaseModel.predict_dataset`` produces them
+#: from the source spans after overlap resolution — the same segments the
+#: token labels come from — and ``CanonicalMapper`` passes them through every
+#: level untouched, so character evaluation measures true span coverage
+#: (a prediction covering part of a token covers only those characters)
+#: instead of whole labelled tokens. Deduplicate by span id + offsets.
+ANNOTATION_START = "annotation_start"
+ANNOTATION_END = "annotation_end"
+PREDICTION_START = "prediction_start"
+PREDICTION_END = "prediction_end"
+
 
 @dataclass(frozen=True)
 class MappedResults:
@@ -96,9 +109,9 @@ class MappedResults:
 
     Each DataFrame has ``annotation`` and ``prediction`` columns
     (plus all original non-label columns such as ``sentence_id``,
-    ``token``, ``start_indices``, ``annotation_span_id`` and
-    ``prediction_span_id``) projected to the appropriate level. Only the two
-    label columns differ between levels.
+    ``token``, ``start_indices``, ``annotation_span_id``,
+    ``prediction_span_id`` and the span offset columns) projected to the
+    appropriate level. Only the two label columns differ between levels.
 
     Attributes:
         original:  Raw input columns and values.
