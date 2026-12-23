@@ -8,10 +8,11 @@ from presidio_evaluator.entity_mapping import (
     EntityHierarchy,
     MappedResults,
 )
+from presidio_evaluator.entity_mapping.data_objects import PREDICTION_SPAN_ID
 from presidio_evaluator.evaluation import EvaluationResult
 from presidio_evaluator.evaluation.span_evaluator import SpanEvaluator
 from presidio_evaluator.evaluation.token_evaluator import TokenEvaluator
-from tests.helpers import with_span_ids
+from tests.helpers import make_results_df, with_span_ids
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -209,7 +210,7 @@ class TestGranularityBonus:
         ).calculate_hierarchical_scores(results)
         person = scores["detailed"].per_type["PERSON"]
         assert person.true_positives == 1
-        assert person.num_predicted == 1
+        assert person.num_predicted == 2
         assert person.false_positives == 0
         assert person.false_negatives == 0
 
@@ -225,9 +226,13 @@ class TestGranularityBonus:
             char_based=False,
         ).calculate_hierarchical_scores(results)
         detailed = scores["detailed"]
+        # Two NAME spans jointly fail to cover the PERSON annotation: one FN,
+        # and each failed span is its own false positive, both attributed to
+        # the projected PERSON label rather than to NAME.
         assert detailed.per_type["PERSON"].false_negatives == 1
-        assert detailed.per_type["PERSON"].false_positives == 1
-        assert detailed.results[("O", "PERSON")] == 1
+        assert detailed.per_type["PERSON"].num_predicted == 2
+        assert detailed.per_type["PERSON"].false_positives == 2
+        assert detailed.results[("O", "PERSON")] == 2
         assert detailed.results[("O", "NAME")] == 0
 
     def test_custom_hierarchy_is_used_for_descendant_credit(self):
@@ -505,3 +510,137 @@ class TestMappingProjectionScenarios:
         assert person_m is not None
         assert person_m.recall == pytest.approx(1.0, abs=1e-6)
         assert person_m.precision == pytest.approx(1.0, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Confusion matrix consistency with per_type metrics (multiple overlaps)
+# ---------------------------------------------------------------------------
+
+
+class TestConfusionMatrixConsistency:
+    """The `results` confusion matrix must agree with per_type TP/FN counts
+    when one annotation overlaps predictions of several types."""
+
+    _overlap_evaluator = SpanEvaluator(
+        skip_words=[], iou_threshold=0.5, char_based=False
+    )
+
+    def test_tp_annotation_has_no_missed_cell(self):
+        """A high-IoU same-branch match plus a low-IoU different-type overlap:
+        the TP annotation must not also produce an (ann_type, 'O') cell."""
+        results = _make_single_sentence_results(
+            ["PERSON", "PERSON", "PERSON"],
+            ["NAME", "TITLE", "LOCATION"],
+        )
+        scores = self._overlap_evaluator.calculate_hierarchical_scores(results)
+        branch = scores["branch"]
+        person_m = branch.per_type["PERSON"]
+        assert person_m.true_positives == 1
+        assert person_m.false_negatives == 0
+        assert branch.results[("PERSON", "PERSON")] == 1
+        assert branch.results.get(("PERSON", "O"), 0) == 0
+        # The low-IoU LOCATION overlap is only a spurious prediction
+        assert branch.results.get(("O", "LOCATION"), 0) == 1
+
+    def test_fn_annotation_missed_cell_counted_once(self):
+        """An annotation overlapping several low-IoU prediction types is one FN
+        and must contribute exactly one (ann_type, 'O') cell."""
+        results = _make_single_sentence_results(
+            ["PERSON", "PERSON", "PERSON"],
+            ["LOCATION", "DATE_TIME", "ORGANIZATION"],
+        )
+        scores = self._overlap_evaluator.calculate_hierarchical_scores(results)
+        detailed = scores["detailed"]
+        person_m = detailed.per_type["PERSON"]
+        assert person_m.false_negatives == 1
+        assert detailed.results.get(("PERSON", "O"), 0) == 1
+
+    def test_tp_annotation_has_no_wrong_entity_cell(self):
+        """A same-type high-IoU match plus a different-type high-IoU overlap:
+        the TP annotation's row must not also gain a wrong-entity cell."""
+        results = _make_single_sentence_results(
+            ["PERSON", "PERSON", "PERSON", "PERSON"],
+            ["LOCATION", "LOCATION", "PERSON", "PERSON"],
+        )
+        scores = self._overlap_evaluator.calculate_hierarchical_scores(results)
+        branch = scores["branch"]
+        person_m = branch.per_type["PERSON"]
+        assert person_m.true_positives == 1
+        assert person_m.false_negatives == 0
+        assert branch.results[("PERSON", "PERSON")] == 1
+        assert branch.results.get(("PERSON", "LOCATION"), 0) == 0
+        # The different-type predictions are only a spurious prediction
+        assert branch.results.get(("O", "LOCATION"), 0) == 1
+
+
+# ---------------------------------------------------------------------------
+# Neighbouring prediction fragments at each level
+# ---------------------------------------------------------------------------
+
+
+class TestFragmentedPredictions:
+    """Neighbouring fragments jointly cover a gold span only at the levels
+    where they share a type."""
+
+    @pytest.mark.parametrize(
+        ("gold_label", "fragment_labels", "expected"),
+        [
+            (
+                "PERSON",
+                ["PERSON", "PERSON"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"PERSON": (1, 0, 0)},
+                },
+            ),
+            (
+                "PERSON",
+                ["PERSON", "LOCATION"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (0, 1, 1), "LOCATION": (0, 0, 1)},
+                    "detailed": {"PERSON": (0, 1, 1), "LOCATION": (0, 0, 1)},
+                },
+            ),
+            # Same branch, different detailed types: only detailed splits them.
+            (
+                "NAME",
+                ["NAME", "USERNAME"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"NAME": (0, 1, 1), "USERNAME": (0, 0, 1)},
+                },
+            ),
+            # Both fragments project to the gold NAME at the detailed level.
+            (
+                "NAME",
+                ["FIRST_NAME", "LAST_NAME"],
+                {
+                    "binary": {"PII": (1, 0, 0)},
+                    "branch": {"PERSON": (1, 0, 0)},
+                    "detailed": {"NAME": (1, 0, 0)},
+                },
+            ),
+        ],
+        ids=["same-type", "different-branch", "same-branch", "projected-to-gold"],
+    )
+    def test_li_na_fragments(self, gold_label, fragment_labels, expected):
+        df = make_results_df(
+            ["I", "met", "Li", "Na", "today"],
+            ["O", "O", gold_label, gold_label, "O"],
+            ["O", "O", *fragment_labels, "O"],
+        )
+        df[PREDICTION_SPAN_ID] = [None, None, 0, 1, None]
+        mapper = CanonicalMapper()
+        mapper.analyze(df)
+        scores = SpanEvaluator(skip_words=[]).calculate_hierarchical_scores(
+            mapper.get_mapped_results_dataframe()
+        )
+        for level, expected_counts in expected.items():
+            counts = {
+                entity_type: (m.true_positives, m.false_negatives, m.false_positives)
+                for entity_type, m in scores[level].per_type.items()
+            }
+            assert counts == expected_counts, level
