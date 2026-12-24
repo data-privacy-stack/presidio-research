@@ -106,3 +106,71 @@ def test_presidio_pseudonymize_keeps_angle_brackets_in_text(faker_providers):
         assert "toma@example.com" not in pseudonym
         assert "{" not in pseudonym
         assert "}" not in pseudonym
+
+
+@pytest.mark.parametrize(
+    "entity_type, original",
+    [
+        ("NRP", "Martian"),
+        ("US_DRIVER_LICENSE", "ZZZ-ORIGINAL-LICENSE"),
+        ("US_BANK_NUMBER", "ZZZ-ORIGINAL-BANK"),
+        ("US_PASSPORT", "ZZZ-ORIGINAL-PASSPORT"),
+        ("MEDICAL_LICENSE", "ZZZ-ORIGINAL-MEDICAL"),
+        ("CRYPTO", "ZZZ-ORIGINAL-WALLET"),
+        ("US_ITIN", "ZZZ-ORIGINAL-ITIN"),
+        ("PHONE_NUMBER", "ZZZ-ORIGINAL-PHONE"),
+        ("URL", "ZZZ-ORIGINAL-URL"),
+        ("DATE_TIME", "ZZZ-ORIGINAL-DATE"),
+    ],
+)
+def test_presidio_pseudonymize_all_presidio_entity_types(entity_type, original):
+    text = f"The value is {original} today"
+    start = text.index(original)
+    presidio_response = [
+        RecognizerResult(
+            entity_type=entity_type, start=start, end=start + len(original), score=0.85
+        )
+    ]
+    presidio_pseudonymizer = PresidioPseudonymization(lower_case_ratio=0.0)
+    pseudonyms = presidio_pseudonymizer.pseudonymize(
+        original_text=text, presidio_response=presidio_response, count=3
+    )
+
+    assert len(pseudonyms) == 3
+    for pseudonym in pseudonyms:
+        assert original not in pseudonym
+        assert pseudonym.startswith("The value is ")
+        assert pseudonym.endswith(" today")
+        assert "{{" not in pseudonym
+
+
+def test_presidio_pseudonymize_unknown_entity_type_warns_and_passes_through():
+    text = "My name is David Johnson, code ZZZ-ORIGINAL-CODE"
+    presidio_response = [
+        RecognizerResult(entity_type="PERSON", start=11, end=24, score=0.85),
+        RecognizerResult(entity_type="SOME_NEW_TYPE", start=31, end=48, score=0.85),
+    ]
+    presidio_pseudonymizer = PresidioPseudonymization(lower_case_ratio=0.0)
+    with pytest.warns(UserWarning, match="SOME_NEW_TYPE"):
+        pseudonyms = presidio_pseudonymizer.pseudonymize(
+            original_text=text, presidio_response=presidio_response, count=3
+        )
+
+    for pseudonym in pseudonyms:
+        assert "David Johnson" not in pseudonym
+        assert "ZZZ-ORIGINAL-CODE" in pseudonym
+
+
+def test_presidio_pseudonymize_keeps_literal_braces_in_text():
+    text = "Use {{name}} as template, my name is David Johnson"
+    presidio_response = [
+        RecognizerResult(entity_type="PERSON", start=37, end=50, score=0.85)
+    ]
+    presidio_pseudonymizer = PresidioPseudonymization(lower_case_ratio=0.0)
+    pseudonyms = presidio_pseudonymizer.pseudonymize(
+        original_text=text, presidio_response=presidio_response, count=3
+    )
+
+    for pseudonym in pseudonyms:
+        assert pseudonym.startswith("Use {{name}} as template, my name is ")
+        assert "David Johnson" not in pseudonym
