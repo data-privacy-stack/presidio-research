@@ -257,3 +257,23 @@ def test_evaluate_sample_emits_deprecation_warning():
     assert any("evaluate_sample" in str(w.message) for w in deprecation_warnings)
     # still executes
     assert result is not None
+
+
+def test_deprecation_error_messages_point_to_current_pipeline():
+    """DeprecationError messages in BaseEvaluator should reference the current mapper and scoring API."""
+    model = MockTokensModel(prediction=["O"])
+    evaluator = MockEvaluator(model=None, skip_words=[])
+
+    for call in (
+        lambda: MockEvaluator(model=model),
+        lambda: evaluator.evaluate_all([]),
+        lambda: evaluator.get_results_dataframe([]),
+    ):
+        with pytest.raises(DeprecationError) as exc_info:
+            call()
+        message = str(exc_info.value)
+        assert "mapper.analyze(results_df)" in message
+        assert "mapper.get_mapped_results_dataframe()" in message
+        assert "results_df=mapped_results.detailed" in message
+        assert "get_mapped_results_dataframe(results_df)" not in message
+        assert "per_type=" not in message
