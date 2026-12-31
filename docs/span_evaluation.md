@@ -152,6 +152,31 @@ so `calculate_score_on_df(level="both")` records each error once.
 
 See more info on the [Span Matching Strategies](span_matching_strategies.md) document.
 
+## Full token coverage with different span boundaries
+
+Consider a prediction of one `PERSON` over both words of `John Smith`.
+The dataset marks `John` as `FIRST_NAME` and `Smith` as `LAST_NAME`.
+Both words have the correct label after binary or branch mapping, but the two
+annotation IDs survive mapping. At the default character IoU threshold of 0.9,
+neither annotation matches the whole prediction.
+
+| Example | Annotation IDs | Prediction IDs | PII tokens missed | TP | FP | FN |
+|---|---|---|---:|---:|---:|---:|
+| Two name parts, one prediction | 0, 1 | 0, 0 | 0 | 0 | 1 | 2 |
+| Two people (`Alice Bob`), one prediction | 0, 1 | 0, 0 | 0 | 0 | 1 | 2 |
+| Two name parts, two aligned predictions | 0, 1 | 0, 1 | 0 | 2 | 0 | 0 |
+| One annotated name, one aligned prediction | 0, 0 | 0, 0 | 0 | 1 | 0 | 0 |
+
+These counts apply to the binary and branch levels. At the detailed level,
+the mapped types may also differ. Lowering the threshold to 0.5 gives the
+single prediction credit for only one annotation in the first two rows.
+
+For a coverage review, count tokens labelled PII on only one side separately
+from span errors. A fully covered pair of tokens may describe one name or
+two different people. Merging adjacent labels would erase that distinction.
+Use explicit grouping information from the dataset if a task needs to treat
+multiple parts as one entity.
+
 ## Counting Strategy
 
 - Every annotation is counted once in `num_annotated` and receives one verdict

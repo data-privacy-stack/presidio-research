@@ -77,6 +77,35 @@ def test_span_ids_use_sentence_positions_not_dataframe_index():
     ]
 
 
+@pytest.mark.parametrize("level", ["binary", "branch"])
+@pytest.mark.parametrize(
+    "tokens, labels, gold_ids, pred_ids, expected",
+    [
+        (["John", "Smith"], ["FIRST_NAME", "LAST_NAME"], [0, 1], [0, 0], (0, 1, 2)),
+        (["Alice", "Bob"], ["PERSON"] * 2, [0, 1], [0, 0], (0, 1, 2)),
+        (["John", "Smith"], ["FIRST_NAME", "LAST_NAME"], [0, 1], [0, 1], (2, 0, 0)),
+        (["John", "Smith"], ["PERSON"] * 2, [0, 0], [0, 0], (1, 0, 0)),
+    ],
+)
+def test_full_token_coverage_preserves_entity_boundaries(
+    level, tokens, labels, gold_ids, pred_ids, expected
+):
+    raw = make_df(tokens, labels, ["PERSON"] * 2)
+    raw[ANNOTATION_SPAN_ID] = gold_ids
+    raw[PREDICTION_SPAN_ID] = pred_ids
+    mapper = CanonicalMapper()
+    mapper.analyze(raw)
+    df = mapper.get_mapped_results_dataframe().get_level(level)
+    assert df["annotation"].tolist() == df["prediction"].tolist()
+    result = SpanEvaluator(skip_words=[]).calculate_score_on_df(df, level="entity")
+    (counts,) = result.per_type.values()
+    assert (
+        counts.true_positives,
+        counts.false_positives,
+        counts.false_negatives,
+    ) == expected
+
+
 @pytest.mark.parametrize("char_based", [False, True])
 @pytest.mark.parametrize("threshold", [0.5, 1.0])
 @pytest.mark.parametrize("level", ["binary", "branch", "detailed"])
