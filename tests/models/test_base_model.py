@@ -3,10 +3,14 @@ import pytest
 
 from presidio_evaluator import InputSample, Span
 from presidio_evaluator.entity_mapping.data_objects import (
+    ANNOTATION_END,
     ANNOTATION_SPAN_ID,
+    ANNOTATION_START,
+    PREDICTION_END,
     PREDICTION_SPAN_ID,
+    PREDICTION_START,
 )
-from tests.mocks import MockModel, MockTokensModel
+from tests.mocks import MockModel, MockSpansModel, MockTokensModel
 
 
 @pytest.fixture(scope="session")
@@ -36,6 +40,10 @@ EXPECTED_COLUMNS = [
     "start_indices",
     ANNOTATION_SPAN_ID,
     PREDICTION_SPAN_ID,
+    ANNOTATION_START,
+    ANNOTATION_END,
+    PREDICTION_START,
+    PREDICTION_END,
 ]
 
 
@@ -50,7 +58,7 @@ def _make_sample(tokens, tags, start_indices, sample_id=None):
 
 
 def test_predict_dataset_schema():
-    """predict_dataset() returns a DataFrame with exactly the 7 required columns."""
+    """predict_dataset() returns a DataFrame with exactly the 11 required columns."""
     tokens = ["Hello", "John"]
     tags = ["O", "PERSON"]
     predictions = ["O", "PERSON"]
@@ -219,6 +227,45 @@ def test_predict_dataset_span_ids_stay_ints():
         assert all(type(v) is int for v in values if v is not None), column
     assert list(df[ANNOTATION_SPAN_ID]) == [0, 0, None]
     assert list(df[PREDICTION_SPAN_ID]) == [0, None, None]
+
+
+def test_predict_dataset_attaches_span_offsets():
+    """Each labelled token carries its span's exact [start, end) offsets."""
+    sample = _make_sample_from_spans(
+        "Ana Ruiz 29 here", [("Ana Ruiz", "NAME"), ("29", "AGE")], sample_id=0
+    )
+    model = MockSpansModel(
+        spans=[
+            [
+                Span(
+                    entity_type="NAME",
+                    entity_value="Ana",
+                    start_position=0,
+                    end_position=3,
+                )
+            ]
+        ]
+    )
+    df = model.predict_dataset([sample])
+    # Gold "Ana Ruiz" spans the internal space; repeated on both token rows.
+    assert list(df[ANNOTATION_START]) == [0, 0, 9, None]
+    assert list(df[ANNOTATION_END]) == [8, 8, 11, None]
+    # Partial-token prediction keeps its own offsets, not the token's.
+    assert list(df[PREDICTION_START]) == [0, None, None, None]
+    assert list(df[PREDICTION_END]) == [3, None, None, None]
+
+
+def test_predict_dataset_offsets_from_tags_alone():
+    """Tag-built samples/models get label-run offsets (space included)."""
+    sample = _make_sample(["Ana", "Ruiz", "x"], ["NAME", "NAME", "O"], [0, 4, 9])
+    df = MockTokensModel(prediction=["NAME", "NAME", "O"]).predict_dataset([sample])
+    assert list(df[ANNOTATION_START]) == [0, 0, None]
+    assert list(df[ANNOTATION_END]) == [8, 8, None]
+    assert list(df[PREDICTION_START]) == [0, 0, None]
+    assert list(df[PREDICTION_END]) == [8, 8, None]
+    for column in (ANNOTATION_START, ANNOTATION_END, PREDICTION_START, PREDICTION_END):
+        values = list(df[column])
+        assert all(type(v) is int for v in values if v is not None), column
 
 
 def test_tags_to_spans_uses_character_offsets():

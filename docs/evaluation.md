@@ -30,12 +30,15 @@ as:
 
 ### 2. Evaluation Strategies
 
-Presidio Evaluator supports two main evaluation strategies:
+Presidio Evaluator supports three main evaluation strategies:
 
 - **Token Evaluation**: Evaluates entity detection at the token level, comparing each predicted token label with its
   corresponding ground truth label.
 - **Span Evaluation**: Evaluates entity detection at the entity span level, considering the boundaries and types of
   entire entities rather than individual tokens.
+- **Character Evaluation**: Evaluates entity detection at the character level. Binary character recall and precision
+  give leakage (`1 - pii_recall`, gold PII characters left uncovered) and excess (`1 - pii_precision`, predicted
+  characters outside gold PII) — the asymmetric coverage questions an anonymization pipeline asks.
 
 Each strategy has its own advantages and is suitable for different use cases.
 Span evaluation is less prone to issues with multi-token entities and provides a more accurate representation of entity
@@ -46,6 +49,7 @@ For detailed information about each strategy, refer to:
 
 - [Span Evaluation](span_evaluation.md)
 - [Token Evaluation](token_evaluation.md)
+- [Character Evaluation](character_evaluation.md)
 
 It is possible to extend Presidio's evaluation capabilities by implementing custom evaluators that inherit from
 `BaseEvaluator`.

@@ -6,6 +6,7 @@ from .base_evaluator import BaseEvaluator, DeprecationError
 from .plotter import Plotter
 from .token_evaluator import Evaluator, TokenEvaluator
 from .span_evaluator import SpanEvaluator
+from .character_evaluator import CharacterEvaluator
 from .skipwords import get_skip_words
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "ModelError",
     "Plotter",
     "SpanEvaluator",
+    "CharacterEvaluator",
     "TokenEvaluator",
     "Evaluator",
     "get_skip_words",

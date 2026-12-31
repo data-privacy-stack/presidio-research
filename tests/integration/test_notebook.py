@@ -72,6 +72,10 @@ def test_notebook(dataset: list[InputSample], analyzer_engine: AnalyzerEngine):
         "start_indices",
         "annotation_span_id",
         "prediction_span_id",
+        "annotation_start",
+        "annotation_end",
+        "prediction_start",
+        "prediction_end",
     ]
 
     # --- 6. Map entities ---
@@ -179,6 +183,10 @@ def test_full_pipeline_integration(
         "start_indices",
         "annotation_span_id",
         "prediction_span_id",
+        "annotation_start",
+        "annotation_end",
+        "prediction_start",
+        "prediction_end",
     ]
 
     # Step 2: map

@@ -1,3 +1,4 @@
+import inspect
 import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Literal
@@ -281,20 +282,20 @@ class BaseEvaluator(ABC):
                 "Use CanonicalMapper.get_mapped_results_dataframe() to produce it."
             )
 
+        # Generic labels must not shortcut a level's exact-type comparison,
+        # but evaluators where the setting cannot change a score (e.g.
+        # CharacterEvaluator) do not accept the parameter at all.
+        params = inspect.signature(self.calculate_score_on_df).parameters
+        kwargs = (
+            {"allow_generic_entities": False}
+            if "allow_generic_entities" in params
+            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            else {}
+        )
         return {
-            "binary": self.calculate_score_on_df(
-                results.binary,
-                beta=beta,
-                allow_generic_entities=False,
-            ),
-            "branch": self.calculate_score_on_df(
-                results.branch,
-                beta=beta,
-                allow_generic_entities=False,
-            ),
+            "binary": self.calculate_score_on_df(results.binary, beta=beta, **kwargs),
+            "branch": self.calculate_score_on_df(results.branch, beta=beta, **kwargs),
             "detailed": self.calculate_score_on_df(
-                results.detailed,
-                beta=beta,
-                allow_generic_entities=False,
+                results.detailed, beta=beta, **kwargs
             ),
         }

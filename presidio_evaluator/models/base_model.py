@@ -4,10 +4,18 @@ import pandas as pd
 
 from presidio_evaluator import InputSample, Span, span_to_tag, tags_to_span_ids
 from presidio_evaluator.entity_mapping.data_objects import (
+    ANNOTATION_END,
     ANNOTATION_SPAN_ID,
+    ANNOTATION_START,
+    PREDICTION_END,
     PREDICTION_SPAN_ID,
+    PREDICTION_START,
 )
-from presidio_evaluator.span_to_tag import split_scheme_prefix
+from presidio_evaluator.span_to_tag import (
+    resolve_span_segments,
+    segment_tags_token,
+    split_scheme_prefix,
+)
 
 #: Columns of the DataFrame returned by :meth:`BaseModel.predict_dataset`.
 RESULTS_COLUMNS = [
@@ -18,6 +26,10 @@ RESULTS_COLUMNS = [
     "start_indices",
     ANNOTATION_SPAN_ID,
     PREDICTION_SPAN_ID,
+    ANNOTATION_START,
+    ANNOTATION_END,
+    PREDICTION_START,
+    PREDICTION_END,
 ]
 
 
@@ -129,13 +141,19 @@ class BaseModel(ABC):
         """Predict a dataset into a per-token results DataFrame with ``RESULTS_COLUMNS``.
 
         Labels are left unmapped; the span-id columns carry entity boundaries from the
-        source spans so span evaluation does not depend on label runs.
+        source spans so span evaluation does not depend on label runs, and the
+        ``annotation_start``/``annotation_end``/``prediction_start``/
+        ``prediction_end`` columns carry the exact character offsets of the
+        span segment labelling each token (None for ``O`` tokens), so
+        character evaluation measures true span coverage rather than whole
+        labelled tokens.
         """
         predictions = self.batch_predict_spans(dataset)
 
         columns: dict[str, list] = {name: [] for name in RESULTS_COLUMNS}
         for i, (sample, spans) in enumerate(zip(dataset, predictions, strict=True)):
             n = len(sample.tokens)
+            tokens = [str(t) for t in sample.tokens]
             start_indices = _token_offsets(sample)
             pred_tags, pred_ids = span_to_tag(
                 scheme="IO",
@@ -144,23 +162,42 @@ class BaseModel(ABC):
                 ends=[s.end_position for s in spans],
                 tags=[s.entity_type for s in spans],
                 scores=[s.score if s.score is not None else 0.5 for s in spans],
-                tokens=[str(t) for t in sample.tokens],
+                tokens=tokens,
                 start_indices=start_indices,
                 return_span_ids=True,
             )
+            pred_offsets = _segment_offsets(
+                sample.full_text,
+                spans,
+                tokens,
+                start_indices,
+                scores=[s.score if s.score is not None else 0.5 for s in spans],
+            )
+            ann_offsets = _annotation_offsets(sample, tokens, start_indices)
             sentence_id = sample.sample_id if sample.sample_id is not None else i
             columns["sentence_id"] += [sentence_id] * n
-            columns["token"] += [str(t) for t in sample.tokens]
+            columns["token"] += tokens
             columns["annotation"] += _pad(sample.tags, n, "O")
             columns["prediction"] += _pad(pred_tags, n, "O")
             columns["start_indices"] += start_indices
             columns[ANNOTATION_SPAN_ID] += _pad(sample.span_ids, n, None)
             columns[PREDICTION_SPAN_ID] += _pad(pred_ids, n, None)
+            columns[ANNOTATION_START] += [start for start, _ in ann_offsets]
+            columns[ANNOTATION_END] += [end for _, end in ann_offsets]
+            columns[PREDICTION_START] += [start for start, _ in pred_offsets]
+            columns[PREDICTION_END] += [end for _, end in pred_offsets]
 
         df = pd.DataFrame({name: columns[name] for name in RESULTS_COLUMNS})
-        # int + None would be inferred as float64 (0.0 / NaN); keep ids as
-        # int / None so equality-based grouping works.
-        for name in (ANNOTATION_SPAN_ID, PREDICTION_SPAN_ID):
+        # int + None would be inferred as float64 (0.0 / NaN); keep ids and
+        # offsets as int / None so equality-based grouping works.
+        for name in (
+            ANNOTATION_SPAN_ID,
+            PREDICTION_SPAN_ID,
+            ANNOTATION_START,
+            ANNOTATION_END,
+            PREDICTION_START,
+            PREDICTION_END,
+        ):
             df[name] = pd.Series(columns[name], dtype="object")
         return df
 
@@ -173,6 +210,71 @@ class BaseModel(ABC):
             "labeling_scheme": self.labeling_scheme,
             "entities_to_keep": self.entities,
         }
+
+
+def _segment_offsets(
+    text: str,
+    spans: list[Span],
+    tokens: list[str],
+    start_indices: list[int],
+    scores: list[float] | None = None,
+) -> list[tuple[int | None, int | None]]:
+    """Per-token ``(start, end)`` of the span segment labelling the token.
+
+    Segments are the overlap-resolved coverage :func:`span_to_tag` tags
+    from, assigned to tokens by the same rule, so the offsets and the token
+    labels describe the same spans. ``(None, None)`` for unlabelled tokens.
+    """
+    segments = resolve_span_segments(
+        text,
+        [s.start_position for s in spans],
+        [s.end_position for s in spans],
+        [s.entity_type for s in spans],
+        scores,
+    )
+    offsets: list[tuple[int | None, int | None]] = []
+    for token, token_idx in zip(tokens, start_indices, strict=True):
+        for seg_start, seg_end, _tag, _span_id in segments:
+            if segment_tags_token(seg_start, seg_end, token_idx, len(token)):
+                offsets.append((seg_start, seg_end))
+                break
+        else:
+            offsets.append((None, None))
+    return offsets
+
+
+def _annotation_offsets(
+    sample: InputSample, tokens: list[str], start_indices: list[int]
+) -> list[tuple[int | None, int | None]]:
+    """Gold span offsets per token.
+
+    From ``sample.spans`` when present; for samples built from tags alone,
+    from the label runs (first token start to last token end, internal
+    whitespace included), matching how tag-only predictions are spanned.
+    """
+    if sample.spans:
+        return _segment_offsets(sample.full_text, sample.spans, tokens, start_indices)
+    offsets: list[tuple[int | None, int | None]] = [(None, None)] * len(tokens)
+    tags = _pad(sample.tags, len(tokens), "O")
+    # Samples tagged by hand after construction may carry no span ids.
+    span_ids = (
+        _pad(sample.span_ids, len(tokens), None)
+        if len(sample.span_ids or []) == len(tokens)
+        else tags_to_span_ids(tags)
+    )
+    run_start: dict[int, int] = {}
+    run_end: dict[int, int] = {}
+    for token, tag, start, span_id in zip(
+        tokens, tags, start_indices, span_ids, strict=True
+    ):
+        if span_id is None or str(tag) == "O":
+            continue
+        run_start.setdefault(span_id, start)
+        run_end[span_id] = start + len(token)
+    for i, span_id in enumerate(span_ids):
+        if span_id is not None and span_id in run_start:
+            offsets[i] = (run_start[span_id], run_end[span_id])
+    return offsets
 
 
 def _pad(values, n: int, fill) -> list:
