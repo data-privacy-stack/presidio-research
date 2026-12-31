@@ -19,6 +19,7 @@ nav:
         - Token evaluation: token_evaluation.md
         - Span evaluation: span_evaluation.md
         - Span matching strategies: span_matching_strategies.md
+        - Structured evaluation: structured_evaluation.md
       - Entity Mapping:
         - Entity hierarchy: entity_hierarchy.md
         - Why canonical entity mapping: why_canonical_entity_mapping.md

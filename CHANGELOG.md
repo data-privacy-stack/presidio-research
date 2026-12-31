@@ -4,6 +4,7 @@
 
 ### Features
 
+- **`StructuredEvaluator`** — column-level evaluation for structured PII detection (ADR-004, #98): `structured_analysis_to_results_df()` turns a `presidio-structured` analysis (or any column → entity mapping) plus ground truth into a one-row-per-column results DataFrame, and `StructuredEvaluator` scores it through the existing `CanonicalMapper` / hierarchical-scores pipeline. The binary level answers "was every PII column flagged?" (a missed column ships unanonymized), branch/detailed answer "was the type right?". Absent or `NON_PII` columns become `O`, a predicted column missing from the ground truth raises instead of being ignored, and `skip_words` defaults to `[]` so columns named `name`/`address`/`zip` are never silently skipped. No new dependency: the adapter reads only `entity_mapping`. See [Structured Evaluation](docs/structured_evaluation.md).
 - **`Span.score`** — optional model confidence on a span, used to resolve overlapping predictions when spans are flattened to tags.
 - **`tags_to_span_ids()`** — derives span ids from tags when the source spans are not available.
 - **`span_to_tag()`** accepts plain string tokens with `start_indices`, not only a spaCy `Doc`.
