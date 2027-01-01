@@ -51,8 +51,9 @@ class BaseEvaluator(ABC):
                 "Use the new 3-step pipeline instead:\n"
                 "  1. results_df = model.predict_dataset(dataset)\n"
                 "  2. mapper = CanonicalMapper()\n"
-                "     mapped_df = mapper.get_mapped_results_dataframe(results_df)\n"
-                "  3. result = evaluator.calculate_score_on_df(results_df=mapped_df)\n"
+                "     mapper.analyze(results_df)\n"
+                "     mapped_results = mapper.get_mapped_results_dataframe()\n"
+                "  3. result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)\n"
                 "See notebooks/4_Evaluate_Presidio_Analyzer.ipynb for a full example.",
             )
 
@@ -87,22 +88,23 @@ class BaseEvaluator(ABC):
                 results_df = model.predict_dataset(dataset)
 
                 # Step 2: map entities to a common namespace
-                from presidio_evaluator.entity_mapping.mapper import CanonicalMapper
+                from presidio_evaluator.entity_mapping import CanonicalMapper
                 mapper = CanonicalMapper()
-                mapped_df = mapper.get_mapped_results_dataframe(results_df)
+                mapper.analyze(results_df)
+                mapped_results = mapper.get_mapped_results_dataframe()
 
                 # Step 3: evaluate
                 from presidio_evaluator.evaluation import SpanEvaluator
                 evaluator = SpanEvaluator()
-                result_per_type = evaluator.calculate_score_on_df(per_type=True, results_df=mapped_df)
-                global_df = SpanEvaluator.create_global_entities_df(mapped_df)
-                result = evaluator.calculate_score_on_df(per_type=False, results_df=global_df, evaluation_result=result_per_type)
+                result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)
         """
         raise DeprecationError(
             "evaluate_all() has been removed. Use the new 3-step pipeline:\n"
             "  1. results_df = model.predict_dataset(dataset)\n"
-            "  2. mapper = CanonicalMapper(); mapped_df = mapper.get_mapped_results_dataframe(results_df)\n"
-            "  3. result = evaluator.calculate_score_on_df(per_type=True, results_df=mapped_df)\n"
+            "  2. mapper = CanonicalMapper()\n"
+            "     mapper.analyze(results_df)\n"
+            "     mapped_results = mapper.get_mapped_results_dataframe()\n"
+            "  3. result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)\n"
             "See notebooks/4_Evaluate_Presidio_Analyzer.ipynb for a full example.",
         )
 
@@ -114,7 +116,7 @@ class BaseEvaluator(ABC):
     ) -> EvaluationResult:
         raise DeprecationError(
             "calculate_score() has been removed. Use calculate_score_on_df() instead:\n"
-            "  result = evaluator.calculate_score_on_df(results_df=mapped_df)\n"
+            "  result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)\n"
             "See notebooks/4_Evaluate_Presidio_Analyzer.ipynb for a full example.",
         )
 
@@ -161,8 +163,10 @@ class BaseEvaluator(ABC):
         raise DeprecationError(
             "get_results_dataframe() has been removed. Use the new 3-step pipeline:\n"
             "  1. results_df = model.predict_dataset(dataset)\n"
-            "  2. mapped_df = mapper.get_mapped_results_dataframe(results_df)\n"
-            "  3. result = evaluator.calculate_score_on_df(results_df=mapped_df)\n"
+            "  2. mapper = CanonicalMapper()\n"
+            "     mapper.analyze(results_df)\n"
+            "     mapped_results = mapper.get_mapped_results_dataframe()\n"
+            "  3. result = evaluator.calculate_score_on_df(results_df=mapped_results.detailed)\n"
             "The returned DataFrame from model.predict_dataset() is already in the same format.",
         )
 
